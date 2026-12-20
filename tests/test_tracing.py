@@ -50,7 +50,10 @@ def collector(monkeypatch, tmp_path):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             calls.append((self.path, self.headers, body))
-            self.send_response(self.server.code)
+            code = self.server.code
+            if self.path == "/api/public/scores":
+                code = getattr(self.server, "scores_code", code)
+            self.send_response(code)
             self.end_headers()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Sink) as server:
@@ -291,3 +294,67 @@ def test_policy_metadata_omits_question_evidence_and_identity(collector):
         a.key.endswith(".citations") and a.value.string_value == "1"
         for a in retrieval.attributes
     )
+
+
+def test_evaluation_scores_match_actual_otlp_traces(collector):
+    import json
+
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    from evals.e2e import evaluate
+    from evals.publish import publish, scores
+
+    _, calls = collector
+    report, spans = evaluate()
+    assert not calls
+    summary = report["summary"]
+    assert summary["passed"] == summary["scenarios"] == 16, report
+    assert summary["turns"] == 34 and summary["skill_calls"] == 41
+    assert summary["request_ms"]["p95"] >= summary["request_ms"]["p50"] > 0
+    assert publish(report, spans) == {"ok": True, "traces": 34, "scores": 186}
+    path, _, body = calls[0]
+    assert path == "/api/public/otel/v1/traces"
+    traces = {
+        span.trace_id.hex()
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans
+        for scope in resource.scope_spans
+        for span in scope.spans
+        if span.name == "travel.plan"
+    }
+    assert len(traces) == 34
+    sent = []
+    for path, headers, body in calls:
+        assert headers["Authorization"] == "Bearer test-secret"
+        assert headers["langfuse-project-id"] == "test-project"
+        for text in ("亚朵", "杭州", "private-token", "test-secret", "预算3000元"):
+            assert text.encode() not in body
+        if path == "/api/public/scores":
+            sent.extend(json.loads(body))
+    assert sent == list(scores(report))
+    assert len({s["id"] for s in sent}) == len(sent) == 186
+    assert {s["traceId"] for s in sent} == traces
+    assert sum(s["value"] for s in sent if s["name"] == "travel.task_pass") == 16
+
+
+def test_evaluation_export_failure(collector):
+    from evals.e2e import evaluate
+    from evals.publish import publish
+    from evals.scenarios import CASES
+
+    server, calls = collector
+    report, spans = evaluate(CASES[:1])
+    assert publish(report, [])["stage"] == "trace_alignment"
+    assert not calls
+    server.code = 401
+    assert publish(report, spans)["stage"] == "traces"
+    assert len(calls) == 1
+    assert report["summary"]["passed"] == 1
+
+    server.code = 200
+    server.scores_code = 207
+    rejected = publish(report, spans)
+    assert rejected["stage"] == "scores" and not rejected["ok"]
+    assert rejected["scores"] == 0
+    assert report["summary"]["passed"] == 1

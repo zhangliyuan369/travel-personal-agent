@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.9.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.10.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -344,7 +344,7 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 
 ## 可选的 Langfuse 追踪
 
-本项目通过独立的 OpenTelemetry Provider 向 [Langfuse OTLP 接收端](https://langfuse.com/integrations/native/opentelemetry) 批量发送数据。可单独安装 `python -m pip install -e ".[dev,trace]"`，也可用 `.[dev,agent,trace,memory]` 启用所有开发依赖。在启动服务的终端配置以下环境变量，密钥请通过本地凭据管理方式注入。
+本项目通过独立的 OpenTelemetry Provider 向 [Langfuse OTLP 接收端](https://langfuse.com/integrations/native/opentelemetry) 批量发送数据。可单独安装 `python -m pip install -e ".[dev,trace]"`，也可用 `.[dev,agent,trace,memory]` 启用 Agent、追踪与外部记忆依赖。在启动服务的终端配置以下环境变量，密钥请通过本地凭据管理方式注入。
 
 | 变量 | 值 |
 | --- | --- |
@@ -359,6 +359,43 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 4. 追踪包含执行耗时、路由、结果状态、服务端生成的任务 UUID、版本、计数、模型名及服务商返回的 Token 数。业务埋点不采集用户原文、报价、用户身份、会话标识、请求键或异常原文。追踪覆盖预算聊天、只读技能与多意图任务。travel.plan 下的 plan.extract、plan.task 与 plan.commit 分别记录提取、各项任务状态及版本提交。根节点另记调度耗时、重试及复用计数，plan.task 记录依赖、调用次数、起始偏移和耗时。技能根节点 travel.skills 下记录 `skill.<名称>`，模型选工具时另有 skills.select。鉴权失败、进入处理器之前的校验失败和 GET 接口未埋点。
 
 未配置密钥或缺少追踪依赖时，服务记录警告并关闭追踪。异步导出失败或队列满时可能丢失追踪，不改变预算回执。不要将此追踪用作业务审计账本。
+
+## 端到端回归与 Langfuse 评分
+
+从仓库根目录运行以下命令。首条评测命令在进程内启动 FastAPI，用临时 SQLite、固定的天气响应、示例政策和规则解析完成整套回归。后两条命令分别复跑单个场景和启用上文已下载的 BGE 模型。
+
+```bash
+python -m pip install -e ".[dev,trace]"
+python -m evals.e2e --report var/evals/latest.json
+python -m evals.e2e --case policy_followup
+python -m evals.e2e --models models --report var/evals/hybrid.json
+```
+
+最后一条需要额外安装 `.[rag]`。每个场景有独立数据库，整套混合检索评测共享模型实例。用 `--models` 明确指定模型目录，运行时降级到 BM25 会记为轨迹错误。评测命令不读取生产数据库、模型服务或天气服务配置。
+
+[场景定义](evals/scenarios.py)覆盖 16 个任务、34 次计划请求。包含五项技能联合调用、预算边界、报价追问、政策失效、偏好覆盖、行程冲突修复、天气重试与限流，以及重复请求、旧版本写入和跨用户访问。以 `request_replay` 为例，第二轮应取回与第一轮相同的回执，实际工具调用为零，数据库仍只有一个版本。第三轮沿用同一请求键但修改内容，应返回 409，且不引入新记录。
+
+| 检查维度 | 判定依据 |
+| --- | --- |
+| 任务结果 outcome | HTTP 状态、业务状态、指定的结构化字段和必要回答片段。正确拒答、追问和冲突提示按各自的期望判定 |
+| 执行轨迹 trajectory | 从实际 OpenTelemetry span 统计各技能调用次数，对照预期意图和任务回执。检查前置依赖的先后关系，允许独立节点并行 |
+| 环境状态 state | 每轮从数据库回读全部历史版本和偏好，同时用原用户和另一用户请求最新回执，检查误写、重复记录和越权读取 |
+| 效率 | 每轮从提交请求到收到响应的耗时和技能调用次数。P50/P95 取升序第 ⌈样本数 × 分位数⌉ 项，排除准备数据、回读和上传时间 |
+| 可靠性 | 天气超时或连续 503 最多尝试两次，429 不重试。用例还验证失败后独立任务能否完成、同键重放是否引发额外调用 |
+
+**统计口径**　每个场景只执行一次，包含规定的多轮交互与内部工具重试。全部轮次通过才算一个成功任务。场景异常仍留在分母。报告中的 `task_pass_at_1` 是本次通过场景数除以所选场景数。它用于开发回归，无法代表真实流量下的模型表现。政策检索的 30 道开发题与排程的 500 个合成样本单独统计。
+
+**排查失败**　查看报告的 `summary.failed_cases`，再按场景名定位 `cases[].turns[]` 中的错误字段和 `trace_id`。例如，回答金额正确但出现 `trajectory.skill_calls` 时，应核对重复调用或缓存失效。[评测器测试](tests/test_e2e.py)故意引入错误金额、重复执行、偏好误写、场景崩溃和检索降级来检查评分逻辑。
+
+**可选上报**　配置上表中的三个 LANGFUSE 变量，并为评测使用独立的测试项目。仅显式添加 `--langfuse` 时发送，独立于在线服务的 `TRAVEL_TRACING` 开关。
+
+```bash
+python -m evals.e2e --langfuse --report var/evals/export.json
+```
+
+[导出器](evals/publish.py)核对每轮响应的 Trace ID 后，先发送 OTLP，再向 [Langfuse Scores API](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) 分批提交评分。每轮有 `travel.outcome`、`travel.trajectory`、`travel.state`、`travel.latency_ms` 和 `travel.skill_calls` 五项。每个场景仅在末轮记录一次 `travel.task_pass`。完整运行对应 34 条 Trace 和 186 个评分。评分 ID 由评测版本、Trace ID 和指标名确定，备注只包含版本、检索方式、场景名和轮次。重新运行会产生新的 Trace ID。
+
+命令成功退出码为 0，回归失败为 1，导出失败为 2。导出错误会记录失败阶段，已完成的本地评测结果仍写入报告。请求可能部分送达，需在实际项目中按 Trace ID 核对。自动化测试使用本机接收端校验报文与关联，未连接线上项目。
 
 ## 存储与测试
 

@@ -45,6 +45,25 @@ def metadata(span: trace.Span, **fields: str | int) -> None:
         span.set_attribute(f"langfuse.observation.metadata.{key}", str(value))
 
 
+def langfuse_target() -> tuple[str, dict[str, str]]:
+    base = os.environ["LANGFUSE_BASE_URL"].strip().rstrip("/")
+    project = os.environ["LANGFUSE_PROJECT_ID"].strip()
+    secret = os.environ["LANGFUSE_SECRET_KEY"].strip()
+    url = urlsplit(base)
+    local = url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not project
+        or not secret
+        or not url.hostname
+        or url.username is not None
+        or url.query
+        or url.fragment
+        or not (url.scheme == "https" or (url.scheme == "http" and local))
+    ):
+        raise ValueError("Invalid Langfuse configuration")
+    return base, {"Authorization": f"Bearer {secret}", "langfuse-project-id": project}
+
+
 def from_env() -> Telemetry:
     """Explicit opt-in. No global OTel instrumentation or automatic payload capture."""
     if os.getenv("TRAVEL_TRACING") != "1":
@@ -55,26 +74,11 @@ def from_env() -> Telemetry:
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-        base = os.environ["LANGFUSE_BASE_URL"].strip().rstrip("/")
-        project = os.environ["LANGFUSE_PROJECT_ID"].strip()
-        secret = os.environ["LANGFUSE_SECRET_KEY"].strip()
-        url = urlsplit(base)
-        local = url.hostname in {"localhost", "127.0.0.1", "::1"}
-        if (
-            not project
-            or not secret
-            or not url.hostname
-            or url.username is not None
-            or url.query
-            or url.fragment
-            or not (url.scheme == "https" or (url.scheme == "http" and local))
-        ):
-            raise ValueError("Invalid Langfuse configuration")
+        base, headers = langfuse_target()
         exporter = OTLPSpanExporter(
             endpoint=base + "/api/public/otel/v1/traces",
             headers={
-                "Authorization": f"Bearer {secret}",
-                "langfuse-project-id": project,
+                **headers,
                 "x-langfuse-ingestion-version": "4",
             },
             timeout=3,

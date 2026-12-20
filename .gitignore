@@ -13,3 +13,4 @@ dist/
 *.db
 .coverage
 models/
+var/evals/
