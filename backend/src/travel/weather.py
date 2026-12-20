@@ -135,7 +135,14 @@ class OpenMeteo:
         except httpx.TimeoutException as exc:
             raise TimeoutError() from exc
         except httpx.HTTPError as exc:
-            raise SkillFailure(502, "weather_unavailable", "天气服务暂不可用") from exc
+            transient = isinstance(exc, httpx.NetworkError) or (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code in {502, 503, 504}
+                and "retry-after" not in exc.response.headers
+            )
+            raise SkillFailure(
+                502, "weather_unavailable", "天气服务暂不可用", retryable=transient
+            ) from exc
 
     async def __call__(self, query: WeatherQuery) -> Forecast:
         city = query.city.removesuffix("市")

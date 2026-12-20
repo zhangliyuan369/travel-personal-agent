@@ -1,6 +1,6 @@
 """Travel skill definitions and server-side defaults."""
 
-from .budget import Assessment, Budget, Comparison, Ranking, assess, compare
+from .budget import Assessment, Budget, Comparison, Ranking, assess, compare, rank
 from .registry import Registry, Skill
 from .telemetry import Telemetry
 from .weather import Forecast, OpenMeteo, WeatherQuery
@@ -10,8 +10,8 @@ async def _estimate(args: Budget) -> Assessment:
     return assess(args)
 
 
-async def _compare(args: Comparison) -> Ranking:
-    return compare(args)
+async def _compare(args: Comparison, estimate: Assessment | None = None) -> Ranking:
+    return rank(estimate) if estimate is not None else compare(args)
 
 
 DEFAULT_ACCESS = frozenset({"budget_estimate", "trip_compare", "weather_query"})
@@ -35,6 +35,7 @@ def build_registry(tracing: Telemetry, weather: OpenMeteo) -> Registry:
             Comparison,
             Ranking,
             _compare,
+            dependency="budget_estimate",
         )
     )
     registry.register(

@@ -1,14 +1,16 @@
-"""Multi-intent plans. Independent read-only steps, with versioned clarification."""
+"""Multi-intent plans. Versioned clarification and dependency-aware execution."""
 
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from time import perf_counter
 from typing import Literal, Self
 from uuid import uuid4
 
 from pydantic import Field, ValidationError, model_validator
 
 from .budget import REQUIRED, StrictModel
+from .dag import execute_dag
 from .extraction import Extractor, UnsupportedInput
 from .intents import Intent, Patch, Trip, extract_patch, merge
 from .registry import Registry, SkillFailure
@@ -16,6 +18,8 @@ from .runs import Journal, RequestRef, Snapshot
 from .telemetry import metadata
 from .weather import Forecast
 
+WEATHER_BUDGET_S = 15.0
+RETRY_DELAY_S = 0.15
 SHANGHAI = timezone(timedelta(hours=8))
 Status = Literal["WAITING_INPUT", "SUCCEEDED", "PARTIAL", "FAILED"]
 
@@ -36,6 +40,10 @@ class Step(StrictModel):
     status: Status
     missing: list[str] = Field(default_factory=list)
     reused: bool = False
+    depends_on: list[Intent] = Field(default_factory=list)
+    attempts: int = 0
+    start_ms: float = 0
+    duration_ms: float = 0
     result: dict | None = None
     error: str | None = None
     summary: str = ""
@@ -46,6 +54,7 @@ class Plan(Snapshot):
     trip: Trip
     intents: list[Intent]
     tasks: list[Step]
+    execution_ms: float = 0
     missing: list[str]
     answer: str
 
@@ -116,7 +125,9 @@ def _weather(forecast: Forecast, trip: Trip) -> Step:
     )
 
 
-def _cached_weather(previous: Plan | None, trip: Trip, now: datetime) -> Step | None:
+def _cached_weather(
+    previous: Plan | None, trip: Trip, now: datetime, *, requested: bool = True
+) -> Step | None:
     if not previous:
         return None
     if any(
@@ -125,13 +136,60 @@ def _cached_weather(previous: Plan | None, trip: Trip, now: datetime) -> Step | 
     ):
         return None
     for step in previous.tasks:
-        if step.skill != "weather_query" or not step.result:
+        if step.skill != "weather_query":
+            continue
+        if step.status == "FAILED" and not requested:
+            # Editing just the budget must not spend another weather timeout.
+            return Step(
+                skill="weather_query",
+                status="FAILED",
+                error="previous_failure",
+                summary="上次天气查询失败，本轮未重查。如需重试，请说“查天气”。",
+            )
+        if not step.result or step.status == "FAILED":
             continue
         fetched = datetime.fromisoformat(step.result["retrieved_utc"])
         if (
             timedelta() <= now - fetched < timedelta(minutes=30)
             and now.astimezone(SHANGHAI).date() == fetched.astimezone(SHANGHAI).date()
         ):
+            return step.model_copy(update={"reused": True})
+    return None
+
+
+def _prepare(
+    skill: Intent,
+    trip: Trip,
+    old: Plan | None,
+    now: datetime,
+    parent: Step | None,
+    requested: bool,
+) -> Step | None:
+    """Return a zero-call outcome, or None when the skill must be invoked."""
+    if skill == "weather_query":
+        if not trip.city:
+            return Step(skill=skill, status="WAITING_INPUT", missing=["city"])
+        return _cached_weather(old, trip, now, requested=requested)
+
+    missing = _cost_gaps(skill, trip)
+    if missing:
+        return Step(skill=skill, status="WAITING_INPUT", missing=missing)
+    if parent and parent.status != "SUCCEEDED":
+        if parent.missing:
+            return Step(skill=skill, status="WAITING_INPUT", missing=parent.missing)
+        return Step(
+            skill=skill,
+            status="FAILED",
+            error="dependency_failed",
+            summary="费用核算未完成，暂时无法比较酒店。",
+        )
+
+    # Only reuse a successful result for the same effective cost inputs.
+    # A freshly executed prerequisite invalidates all of its dependents.
+    if not old or (parent and not parent.reused) or old.trip.budget != trip.budget:
+        return None
+    for step in old.tasks:
+        if step.skill == skill and step.status == "SUCCEEDED" and step.result:
             return step.model_copy(update={"reused": True})
     return None
 
@@ -245,23 +303,23 @@ class Planner:
                 authorize(intents, allowed)
                 metadata(root, route=route, intent_count=len(intents))
 
-            tasks = []
-            for skill in intents:
-                with self.tracing.span("plan.task") as task_span:
-                    try:
-                        step = await self._execute(skill, trip, old, now, allowed)
-                    except SkillFailure as exc:
-                        step = Step(
-                            skill=skill, status="FAILED", error=exc.code, summary=str(exc)
-                        )
-                    metadata(
-                        task_span,
-                        skill=skill,
-                        outcome=step.status,
-                        reused=int(step.reused),
-                        missing_count=len(step.missing),
-                    )
-                    tasks.append(step)
+            # Only requested and authorized nodes may enter the graph. A
+            # standalone comparison can still calculate its own costs.
+            graph = {}
+            for name in intents:
+                dependency = self.registry.lookup(name, allowed).dependency
+                graph[name] = (dependency,) if dependency in intents else ()
+
+            started = perf_counter()
+
+            async def run_node(skill: Intent, inputs: list[Step]) -> Step:
+                parent = inputs[0] if inputs else None
+                return await self._execute(
+                    skill, trip, old, now, allowed, parent, started, skill in patch.intents
+                )
+
+            tasks = await execute_dag(graph, run_node)
+            execution_ms = round(1000 * (perf_counter() - started), 3)
             status, missing, answer = _summarize(tasks)
             plan = Plan(
                 run_id=turn.run_id or uuid4(),
@@ -270,6 +328,7 @@ class Planner:
                 trip=trip,
                 intents=intents,
                 tasks=tasks,
+                execution_ms=execution_ms,
                 status=status,
                 missing=missing,
                 answer=answer,
@@ -282,6 +341,9 @@ class Planner:
                 run_id=str(receipt.run_id),
                 version=receipt.version,
                 missing_count=len(receipt.missing),
+                execution_ms=str(receipt.execution_ms),
+                retry_count=sum(max(0, task.attempts - 1) for task in receipt.tasks),
+                reused_count=sum(task.reused for task in receipt.tasks),
             )
             return receipt
 
@@ -292,25 +354,87 @@ class Planner:
         old: Plan | None,
         now: datetime,
         allowed: frozenset[str],
+        parent: Step | None,
+        started: float,
+        requested: bool,
     ) -> Step:
-        if skill == "weather_query":
-            if not trip.city:
-                return Step(skill=skill, status="WAITING_INPUT", missing=["city"])
-            cached = _cached_weather(old, trip, now)
-            if cached:
-                return cached
-            forecast = await self.registry.invoke(
-                skill, {"city": trip.city, "region": trip.region}, allowed
-            )
-            return _weather(forecast, trip)
+        with self.tracing.span("plan.task") as span:
+            begin = perf_counter()
+            step = _prepare(skill, trip, old, now, parent, requested)
+            if step is not None:
+                step.attempts = 0
+            elif skill == "weather_query":
+                step = await self._query_weather(trip, allowed)
+            else:
+                try:
+                    result = await self.registry.invoke(
+                        skill,
+                        trip.budget.model_dump(),
+                        allowed,
+                        upstream=parent.result if parent else None,
+                    )
+                    step = Step(
+                        skill=skill,
+                        status=result.status,
+                        attempts=1,
+                        missing=result.missing,
+                        summary=result.answer,
+                        result=result.model_dump(mode="json"),
+                    )
+                except SkillFailure as exc:
+                    step = Step(
+                        skill=skill,
+                        status="FAILED",
+                        error=exc.code,
+                        summary=str(exc),
+                        attempts=1,
+                    )
 
-        missing = _cost_gaps(skill, trip)
-        if missing:
-            return Step(skill=skill, status="WAITING_INPUT", missing=missing)
-        result = await self.registry.invoke(skill, trip.budget.model_dump(), allowed)
-        return Step(
-            skill=skill,
-            status=result.status,
-            summary=result.answer,
-            result=result.model_dump(mode="json"),
-        )
+            step.depends_on = [parent.skill] if parent else []
+            step.start_ms = round(1000 * (begin - started), 3)
+            step.duration_ms = round(1000 * (perf_counter() - begin), 3)
+            metadata(
+                span,
+                skill=skill,
+                outcome=step.status,
+                reused=int(step.reused),
+                missing_count=len(step.missing),
+                attempts=step.attempts,
+                depends_on=",".join(step.depends_on),
+                duration_ms=str(step.duration_ms),
+                start_ms=str(step.start_ms),
+            )
+            return step
+
+    async def _query_weather(self, trip: Trip, allowed: frozenset[str]) -> Step:
+        data = {"city": trip.city, "region": trip.region}
+        attempts = 0
+        try:
+            # This outer deadline includes backoff and both attempts. The
+            # registry enforces the timeout for each individual invocation.
+            async with asyncio.timeout(WEATHER_BUDGET_S):
+                while True:
+                    attempts += 1
+                    try:
+                        result = await self.registry.invoke("weather_query", data, allowed)
+                        step = _weather(result, trip)
+                        step.attempts = attempts
+                        return step
+                    except SkillFailure as exc:
+                        if not exc.retryable or attempts >= 2:
+                            return Step(
+                                skill="weather_query",
+                                status="FAILED",
+                                attempts=attempts,
+                                error=exc.code,
+                                summary=str(exc),
+                            )
+                        await asyncio.sleep(RETRY_DELAY_S)
+        except TimeoutError:
+            return Step(
+                skill="weather_query",
+                status="FAILED",
+                attempts=attempts,
+                error="timeout",
+                summary="天气查询超时。",
+            )

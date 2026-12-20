@@ -329,3 +329,238 @@ def test_weather_cache_boundary(make_client):
         _cached_weather(plan, plan.trip, datetime.fromisoformat("2026-12-20T16:00:00+00:00"))
         is None
     )
+
+
+FULL = {
+    "intents": ["weather_query", "trip_compare", "budget_estimate"],
+    "city": "上海",
+    "budget": {
+        "limit": 3000,
+        "nights": 2,
+        "other_total": 1500,
+        "nightly_cap": 400,
+        "hotels": [{"name": "亚朵", "nightly": 480}, {"name": "全季", "nightly": 380}],
+    },
+}
+
+
+def test_no_wave_barrier_and_one_cost_calculation(make_client, monkeypatch):
+    import asyncio
+
+    from travel import skills
+    from travel.weather import OpenMeteo
+
+    events = []
+    in_flight, ranked = asyncio.Event(), asyncio.Event()
+    weather, estimate, compare = OpenMeteo.__call__, skills._estimate, skills._compare
+
+    async def hold_weather(self, args):
+        events.append("started")
+        in_flight.set()
+        await asyncio.wait_for(ranked.wait(), 2)
+        events.append("released")
+        return await weather(self, args)
+
+    async def calculate(args):
+        await asyncio.wait_for(in_flight.wait(), 1)
+        events.append("costed")
+        return await estimate(args)
+
+    async def consume(args, upstream):
+        assert upstream.options[0].total == 2460
+        events.append("ranked")
+        result = await compare(args, upstream)
+        ranked.set()
+        return result
+
+    monkeypatch.setattr(OpenMeteo, "__call__", hold_weather)
+    monkeypatch.setattr(skills, "_estimate", calculate)
+    monkeypatch.setattr(skills, "_compare", consume)
+    monkeypatch.setattr(skills, "compare", lambda _: pytest.fail("duplicate assessment"))
+    with make_client() as client:
+        a = send(client, "all", FULL).json()
+        assert a["status"] == "SUCCEEDED"
+        assert events == ["started", "costed", "ranked", "released"]
+        assert [task["skill"] for task in a["tasks"]] == FULL["intents"]
+        weather_step, ranking, cost = a["tasks"]
+        assert ranking["depends_on"] == ["budget_estimate"]
+        assert not cost["depends_on"] and not weather_step["depends_on"]
+        assert ranking["result"]["cheapest"] == ["全季"]
+        assert all(t["attempts"] == 1 and t["duration_ms"] >= 0 for t in a["tasks"])
+        assert 0 <= cost["start_ms"] <= ranking["start_ms"] <= a["execution_ms"]
+
+
+def test_failed_parent_blocks_only_its_dependent(make_client, monkeypatch):
+    from travel import skills
+
+    async def fail(args):
+        raise RuntimeError("private backend error")
+
+    monkeypatch.setattr(skills, "_estimate", fail)
+    with make_client() as client:
+        a = send(client, "error", FULL).json()
+        weather, comparison, estimate = a["tasks"]
+        assert a["status"] == "PARTIAL" and weather["status"] == "SUCCEEDED"
+        assert estimate["attempts"] == 1 and estimate["error"] == "failed"
+        assert comparison["attempts"] == 0 and comparison["error"] == "dependency_failed"
+        assert comparison["result"] is None and "private" not in str(a)
+
+
+def test_standalone_comparison_does_not_require_budget_skill(make_client):
+    grants = {"alice": frozenset({"trip_compare"})}
+    with make_client(grants=grants) as client:
+        a = send(client, "only", {**FULL, "intents": ["trip_compare"]}).json()
+        assert a["status"] == "SUCCEEDED" and len(a["tasks"]) == 1
+        assert a["tasks"][0]["depends_on"] == []
+        assert a["tasks"][0]["result"]["price_spread"] == "200"
+
+
+def test_incremental_reuse_invalidation_and_restart(make_client, requests_seen):
+    with make_client() as client:
+        a = send(client, "all", FULL).json()
+        assert a["status"] == "SUCCEEDED"
+    with make_client() as client:
+        b = send(client, "repeat", "查天气", a).json()
+        assert all(t["reused"] and t["attempts"] == 0 for t in b["tasks"])
+        assert len(requests_seen) == 2
+        c = send(client, "lower", "预算改成2200元", b).json()
+        assert [t["attempts"] for t in c["tasks"]] == [0, 1, 1]
+        assert c["tasks"][1]["result"]["within_both_limits"] == []
+        assert send(client, "lower", "预算改成2200元", b).json() == c
+        d = send(client, "new", "改去杭州", c).json()
+        assert [t["attempts"] for t in d["tasks"]] == [1, 0, 0]
+        assert not any(t["reused"] for t in d["tasks"])
+        assert d["status"] == "WAITING_INPUT" and "2260" not in d["answer"]
+
+
+@pytest.mark.parametrize("fault", ["timeout", "network", "503"])
+def test_weather_recovers_once_without_repeating_other_skills(make_client, monkeypatch, fault):
+    monkeypatch.setattr("travel.planning.RETRY_DELAY_S", 0)
+    calls = []
+
+    def transient(req):
+        calls.append(req)
+        if len(calls) == 1:
+            if fault == "timeout":
+                raise httpx.ReadTimeout("private")
+            if fault == "network":
+                raise httpx.ConnectError("private")
+            return httpx.Response(503)
+        return httpx.Response(200, json={"results": []})
+
+    with make_client(transient) as client:
+        a = send(client, "key", FULL).json()
+        assert a["status"] == "WAITING_INPUT" and a["missing"] == ["city"]
+        assert [t["attempts"] for t in a["tasks"]] == [2, 1, 1]
+        assert a["tasks"][0]["error"] is None
+        assert send(client, "key", FULL).json() == a and len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "code,headers,count",
+    [(503, {}, 2), (503, {"Retry-After": "30"}, 1), (400, {}, 1), (429, {}, 1), (200, {}, 1)],
+)
+def test_weather_retry_limits(make_client, monkeypatch, code, headers, count):
+    monkeypatch.setattr("travel.planning.RETRY_DELAY_S", 0)
+    calls = []
+
+    def unavailable(req):
+        calls.append(req)
+        return httpx.Response(code, headers=headers, text="private")
+
+    with make_client(unavailable) as client:
+        a = send(client, "fault", FULL).json()
+        assert len(calls) == a["tasks"][0]["attempts"] == count
+        assert a["status"] == "PARTIAL" and "private" not in str(a)
+        assert a["tasks"][1]["result"]["price_spread"] == "200"
+
+
+def test_deadline_cancels_weather_and_preserves_costs(make_client, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr("travel.planning.WEATHER_BUDGET_S", 0.03)
+    cancelled = []
+
+    async def hang(req):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    with make_client(hang) as client:
+        a = send(client, "slow", FULL).json()
+        assert a["status"] == "PARTIAL" and cancelled == [True]
+        assert a["tasks"][0]["error"] == "timeout" and a["tasks"][0]["attempts"] == 1
+        assert a["tasks"][1]["result"]["price_spread"] == "200"
+
+
+def test_latency_report_excludes_replay_cache_hits_and_legacy_rows(make_client, tmp_path):
+    from evals.plan_metrics import distribution, report
+
+    with make_client() as client:
+        a = send(client, "first", FULL).json()
+        assert send(client, "first", FULL).json() == a
+        b = send(client, "next", "查天气", a).json()
+        assert all(t["reused"] for t in b["tasks"])
+        send(client, "missing", "预算3000元")
+    with sqlite3.connect(tmp_path / "db") as db:
+        db.execute("INSERT INTO plan_turns VALUES ('old', 'old', 'old', 'old', 1, '{}')")
+    result = report(tmp_path / "db")
+    assert result["dag"]["with_calls"]["count"] == 1
+    assert result["dag"]["without_calls"]["count"] == 2
+    assert result["legacy_rows_excluded"] == 1
+    assert result["tasks"]["budget_estimate"]["skipped"] == 1
+    assert all(t["executed"]["count"] == t["reused"] == 1 for t in result["tasks"].values())
+    assert distribution(list(range(1, 101))) == {"count": 100, "p50_ms": 50, "p95_ms": 95}
+    assert "亚朵" not in str(result)
+
+
+def test_budget_edit_does_not_restart_failed_weather(
+    make_client, monkeypatch, requests_seen, tmp_path
+):
+    from evals.plan_metrics import report
+
+    monkeypatch.setattr("travel.planning.RETRY_DELAY_S", 0)
+    failures = []
+
+    def down(req):
+        failures.append(req)
+        return httpx.Response(503)
+
+    with make_client(down) as client:
+        a = send(client, "first", FULL).json()
+        b = send(client, "budget", "预算改成2200元", a).json()
+        assert len(failures) == 2 and b["status"] == "PARTIAL"
+        assert [t["attempts"] for t in b["tasks"]] == [0, 1, 1]
+        assert b["tasks"][0]["error"] == "previous_failure" and not b["tasks"][0]["reused"]
+        assert "查天气" in b["answer"] and "超预算 60.00 元" in b["answer"]
+        metrics = report(tmp_path / "db")["tasks"]["weather_query"]
+        assert metrics["failed"] == metrics["skipped"] == metrics["retries"] == 1
+    with make_client() as client:
+        c = send(client, "again", "查天气", b).json()
+        assert c["status"] == "SUCCEEDED" and len(requests_seen) == 2
+        assert [t["attempts"] for t in c["tasks"]] == [1, 0, 0]
+        assert c["tasks"][1]["reused"] and c["tasks"][2]["reused"]
+        d = send(client, "move", "改去杭州", b, session="s")
+        assert d.status_code == 409
+        moved = send(client, "move", "改去杭州", c).json()
+        assert moved["tasks"][0]["attempts"] == 1
+
+
+def test_v05_receipt_can_be_read_and_extended(make_client, tmp_path, requests_seen):
+    import json
+
+    with make_client() as client:
+        original = send(client, "first", FULL).json()
+    original.pop("execution_ms")
+    for task in original["tasks"]:
+        for key in ("depends_on", "attempts", "start_ms", "duration_ms"):
+            task.pop(key)
+    with sqlite3.connect(tmp_path / "db") as db:
+        db.execute("UPDATE plan_turns SET receipt=?", (json.dumps(original),))
+    with make_client() as client:
+        assert send(client, "first", FULL).json()["answer"] == original["answer"]
+        result = send(client, "second", "预算改成2200元", original).json()
+        assert result["version"] == 2 and len(requests_seen) == 2
+        assert [t["attempts"] for t in result["tasks"]] == [0, 1, 1]
+        assert result["tasks"][1]["depends_on"] == ["budget_estimate"]

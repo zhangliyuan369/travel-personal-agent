@@ -188,3 +188,38 @@ def test_plan_spans_exclude_quote_names_and_user_message(collector):
                 spans.extend(scope.spans)
     assert len([s for s in spans if s.name == "plan.task"]) == 2
     assert all(s.trace_id.hex() == result.headers["X-Trace-Id"] for s in spans)
+
+
+def test_plan_trace_contains_dependencies_and_attempts(collector):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    _, calls = collector
+    with TestClient(from_env()) as client:
+        response = client.post(
+            "/api/v1/plans",
+            headers={"Authorization": "Bearer private-token", "Idempotency-Key": "plan-key"},
+            json={
+                "session_id": "hidden-session",
+                "message": "比较亚朵和全季的住宿费用，看看预算够不够，预算3000元，住两晚，其他费用合计1500元，亚朵每晚480元，全季每晚380元",
+            },
+        )
+        assert response.json()["status"] == "SUCCEEDED"
+    spans = []
+    for _, _, body in calls:
+        assert "全季".encode() not in body
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans:
+            for scope in resource.scope_spans:
+                spans.extend(scope.spans)
+    root = next(s for s in spans if s.name == "travel.plan")
+    nodes = [s for s in spans if s.name == "plan.task"]
+    assert len(nodes) == 2
+    for node in nodes:
+        assert node.parent_span_id == root.span_id
+        values = {a.key.rsplit(".", 1)[-1]: a.value.string_value for a in node.attributes}
+        assert values["attempts"] == "1" and float(values["duration_ms"]) >= 0
+        if values["skill"] == "trip_compare":
+            assert values["depends_on"] == "budget_estimate"
+        tool = next(s for s in spans if s.name == "skill." + values["skill"])
+        assert tool.parent_span_id == node.span_id

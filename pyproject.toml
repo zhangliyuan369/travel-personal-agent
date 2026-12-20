@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "travel-personal-agent"
-version = "0.5.0"
+version = "0.6.0"
 description = "Personal travel assistant — auditable trip budget comparisons"
 requires-python = ">=3.11"
 dependencies = [
@@ -26,7 +26,7 @@ where = ["backend/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["backend/src"]
+pythonpath = ["backend/src", "."]
 
 [tool.ruff]
 line-length = 96

@@ -133,10 +133,14 @@ class Ranking(Assessment):
 
 
 def compare(budget: Comparison) -> Ranking:
-    assessment = assess(budget)
+    return rank(assess(budget))
+
+
+def rank(assessment: Assessment) -> Ranking:
+    """Rank the already costed options without repeating financial calculations."""
     options = sorted(assessment.options, key=lambda o: o.total)
     eligible = None
-    if options and budget.nightly_cap is not None:
+    if options and options[0].lodging_excess is not None:
         eligible = [o.name for o in options if o.within_budget and o.lodging_excess == 0]
     return Ranking(
         status=assessment.status,

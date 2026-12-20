@@ -15,10 +15,11 @@ from .telemetry import Telemetry, metadata
 class SkillFailure(Exception):
     """Only static public error messages are returned to callers."""
 
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, *, retryable: bool = False):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.retryable = retryable
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,8 @@ class Skill:
     outputs: type[StrictModel]
     handler: Callable[..., Awaitable[StrictModel]]
     timeout: float = 2
+    # Optional server-side input when both skills occur in the same plan.
+    dependency: str | None = None
 
 
 class Registry:
@@ -52,7 +55,12 @@ class Registry:
         return self._skills[name]
 
     async def invoke(
-        self, name: str, data: dict[str, Any], allowed: frozenset[str]
+        self,
+        name: str,
+        data: dict[str, Any],
+        allowed: frozenset[str],
+        *,
+        upstream: dict | None = None,
     ) -> StrictModel:
         skill = self.lookup(name, allowed)
         with self.tracing.span(f"skill.{skill.name}", "tool") as span:
@@ -62,14 +70,24 @@ class Registry:
                 except ValidationError as exc:
                     raise SkillFailure(422, "invalid_arguments", "请检查技能输入字段") from exc
                 async with asyncio.timeout(skill.timeout):
-                    result = await skill.handler(args)
+                    if upstream is None:
+                        result = await skill.handler(args)
+                    else:
+                        if not skill.dependency:
+                            raise SkillFailure(
+                                422, "unexpected_dependency", "技能不接受上游结果"
+                            )
+                        parent = self.lookup(skill.dependency, allowed)
+                        result = await skill.handler(
+                            args, parent.outputs.model_validate(upstream)
+                        )
                 validated = skill.outputs.model_validate(result.model_dump())
             except SkillFailure as exc:
                 metadata(span, outcome=exc.code)
                 raise
             except TimeoutError as exc:
                 metadata(span, outcome="timeout")
-                raise SkillFailure(504, "timeout", "技能执行超时") from exc
+                raise SkillFailure(504, "timeout", "技能执行超时", retryable=True) from exc
             except Exception as exc:
                 metadata(span, outcome="failed")
                 raise SkillFailure(502, "failed", "技能暂不可用或返回数据不完整") from exc
