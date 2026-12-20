@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.10.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.11.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -341,6 +341,21 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 若启用，规则无法完整解析时会把当前 message 发送给所配置的模型服务，可能产生费用。AgentScope 2.0 负责结构化提取。服务检查阿拉伯数字金额、明确的晚数和酒店名是否出现在原文，核算始终由 Python 执行。请复核返回的 budget，数字存在也可能被模型分错类别。不要将敏感资料或密钥写入聊天消息。
 
 在 /api/v1/chat 中，每轮文本提取创建独立的 BudgetAgent。它只能调用一次 GenerateStructuredOutput，模型和 SDK 重试都已关闭。模型请求超时 20 秒，提取流程总超时 25 秒。规则命中与已完成请求的回放不会调用模型。只有通过校验的结果才能写入新版本，提取失败可用原请求键重试。
+
+## 真实模型与中文需求提取评测
+
+[复现步骤、逐组结果与失败记录](docs/language-evaluation.md) · [中文场景](evals/language.py)
+
+在仓库根目录运行。默认仅使用规则。配置好 TRAVEL_MODEL、TRAVEL_MODEL_KEY、TRAVEL_MODEL_URL 并显式加上 `--llm` 后，只有规则无法完整识别的请求才交给 AgentScope。模型只能提取天气、预算和酒店比较相关的字段。语料使用固定的虚构行程，天气返回固定数据。回归未全部通过时命令返回 1，仍会保存报告。
+
+```bash
+python -m pip install -e ".[dev,agent,trace]"
+python -m evals.e2e --suite language --report var/evals/language-rules.json
+python -m evals.e2e --suite language --llm --report var/evals/language.json
+python -m evals.e2e --suite probes --llm --report var/evals/probes.json
+```
+
+本机 Qwen2.5-1.5B-Instruct Q4_K_M 实测，规则加模型在调优用的 18 个场景中通过 18 个，在另外编写的 8 个场景中通过 4 个。报告按场景记录首次失败环节，保留每轮的检查结果、调用次数和模型用量。默认的 16 个端到端回归场景仍使用无生成模型的路径。
 
 ## 可选的 Langfuse 追踪
 

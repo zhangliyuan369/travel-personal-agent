@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator
 
-from .budget import Budget, Label, StrictModel
+from .budget import Budget, Hotel, Label, StrictModel
 from .extraction import (
     AgentScopeExtractor,
     UnsupportedInput,
@@ -195,8 +195,9 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             put(fields, "days", _number(match[1]))
         elif match := re.fullmatch(rf"(?:住|住宿)({COUNT})晚", clause):
             put(costs, "nights", _number(match[1]))
-        elif match := re.fullmatch(
-            r"(?:请|帮我|顺便|再)?(?:查询|查一下|查查|查)?(?:当地|那边)?天气(?:预报|怎么样|如何)?",
+        elif re.fullmatch(
+            r"(?:请|帮我|帮忙|顺便|再)?(?:查询|看看|查一下|查查|查)?(?:当地|那边|最近)?"
+            r"(?:天气(?:预报|怎么样|如何)?|(?:会不会|会|是否会)?下雨吗?|需要带伞吗?|气温如何)",
             clause,
         ):
             intents.append("weather_query")
@@ -226,7 +227,12 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             intents.append("trip_compare")
             put(fields, "hotel_names", [match[1], match[2]])
         elif re.fullmatch(
-            r"(?:再|帮我)?(?:看看|计算|算一下|检查)?(?:预算够不够|预算是否足够|是否超预算|总费用|预算|费用估算)",
+            r"(?:请|帮我|再)?(?:比较|对比)?(?:一下)?哪家(?:酒店)?(?:更|最)?(?:划算|便宜)",
+            clause,
+        ):
+            intents.append("trip_compare")
+        elif re.fullmatch(
+            r"(?:再|也|帮我)?(?:看看|计算|算一下|算算|检查)?(?:预算够不够|预算是否足够|是否超预算|总费用|预算|费用估算)",
             clause,
         ):
             intents.append("budget_estimate")
@@ -260,12 +266,54 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
     return Patch(intents=list(dict.fromkeys(intents)), **fields)
 
 
-PROMPT = """仅提取用户本轮明确提出的差旅需求。weather_query 查天气，budget_estimate 核算预算，
-trip_compare 比较同一行程多个酒店价格。intents 只列本轮要求，不要执行工具。
-origin 出发地，city 目的城市，region 省州，departure 原文日期短语，days 出行天数。
-hotel_names 为点名比较的酒店。budget 中 limit 为总预算，other_total 必须是非住宿合计，
-nightly_cap 为每晚住宿标准，hotels 为明确给出名称和每晚房价的酒店。不能推算晚数或金额。
-不要填充缺失项。无法理解、取消或预订请求返回空对象。"""
+class ModelPatch(StrictModel):
+    """Expose only the three read-only intents supported by model extraction."""
+
+    intents: list[Literal["weather_query", "budget_estimate", "trip_compare"]]
+    city: str | None = None
+    origin: str | None = None
+    region: str | None = None
+    departure: str | None = None
+    days: int | None = Field(default=None, strict=True)
+    hotel_names: list[str] | None = None
+    budget: Budget | None = None
+
+
+PROMPT = """调用 GenerateStructuredOutput 提取本轮差旅需求，不执行任务。
+intents 可以包含多个意图。天气、气温、降雨选择 weather_query；预算、总费用选择
+budget_estimate；多家酒店比价选择 trip_compare。无法识别则 intents 为空数组。
+只抄写原文明确给出的字段，未提及就省略，不填默认值、不补零。
+city 是目的城市，origin 是出发城市，region 是省州，departure 是出发日期原文，
+days 是出行天数。hotel_names 仅用于比价。budget.limit 是总预算，nights 是明确的住宿晚数，
+other_total 是所有非住宿费用合计，hotels 是含 name 与 nightly 的酒店报价列表，
+nightly_cap 是每晚住宿标准。不得根据天数推算晚数，不能将单项费用作为合计。
+示例：“苏州明天气温如何”提取 {"intents":["weather_query"],"city":"苏州","departure":"明天"}。
+“整趟最多花800元”提取 {"intents":["budget_estimate"],"budget":{"limit":800}}。"""
+
+
+def _restore_quotes(patch: Patch, message: str) -> None:
+    """Keep unambiguous, standalone quote clauses even when the model omits one."""
+    if not {"budget_estimate", "trip_compare"}.intersection(patch.intents) and not patch.budget:
+        return
+    budget = patch.budget or Budget()
+    quotes = {h.name: h for h in budget.hotels or []}
+    for part in re.split(r"[,，。;；、？?]", message):
+        match = re.fullmatch(
+            r"(?:酒店)?([一-龥A-Za-z0-9·]{1,20})每晚([0-9]{1,10}(?:\.[0-9]{1,2})?)元?",
+            part.strip(),
+        )
+        if not match or re.search(
+            r"标准|上限|预算|住宿|房费|房价|限额|补贴|不超过|最多|我|住|酒店$", match[1]
+        ):
+            continue
+        quote = Hotel(name=match[1], nightly=match[2])
+        if quote.name in quotes and quotes[quote.name] != quote:
+            raise UnsupportedInput()
+        quotes[quote.name] = quote
+    if quotes:
+        patch.budget = Budget.model_validate(
+            {**budget.model_dump(), "hotels": list(quotes.values())}
+        )
 
 
 async def extract_patch(
@@ -280,7 +328,7 @@ async def extract_patch(
         raise UnsupportedInput()
     try:
         async with asyncio.timeout(25):
-            raw = await extractor.structured(message, tracing, PROMPT, Patch, "plan")
+            raw = await extractor.structured(message, tracing, PROMPT, ModelPatch, "plan")
         patch = Patch.model_validate(raw)
     except (TimeoutError, ValidationError):
         raise
@@ -301,6 +349,7 @@ async def extract_patch(
             raise UnsupportedInput()
     if patch.budget:
         check_budget_source(patch.budget, message)
+    _restore_quotes(patch, message)
     if "trip_compare" in patch.intents and not re.search(
         r"比较|对比|哪家|哪个|便宜|划算|性价比", message
     ):

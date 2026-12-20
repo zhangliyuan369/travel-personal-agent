@@ -59,10 +59,10 @@ def test_three_independent_regressions(monkeypatch):
 def test_crash_is_not_removed_from_denominator(monkeypatch):
     original = e2e.run_case
 
-    def crash_one(case, traces, models, mode):
+    def crash_one(case, traces, models, mode, llm):
         if case == CASES[0]:
             raise RuntimeError("private text")
-        return original(case, traces, models, mode)
+        return original(case, traces, models, mode, llm)
 
     monkeypatch.setattr(e2e, "run_case", crash_one)
     report, _ = e2e.evaluate(CASES[:2])

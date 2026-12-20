@@ -79,6 +79,16 @@ def check_budget_source(change: Budget, message: str) -> None:
         rf"(?<![\d.+-]){change.nights}\s*晚", message
     ):
         raise UnsupportedInput()
+    if change.nightly_cap is not None:
+        # A quoted price and an explicit cap may both occur in the same message.
+        caps = re.finditer(
+            r"(?:住宿|酒店|房费|客房|每晚)[^，。；,;0-9]{0,10}"
+            r"(?:标准|上限|限额|不得超过|不能超过|不超过|最多|封顶)"
+            r"[^，。；,;0-9+.-]{0,10}([0-9]+(?:\.[0-9]+)?)",
+            message,
+        )
+        if not any(Decimal(m[1]) == change.nightly_cap for m in caps):
+            raise UnsupportedInput()
     amounts = [change.limit, change.other_total, change.nightly_cap]
     for hotel in change.hotels or []:
         if hotel.name not in message:

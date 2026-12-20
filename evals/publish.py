@@ -18,6 +18,11 @@ def scores(report):
             }
             metrics["latency_ms"] = ("NUMERIC", row["latency_ms"])
             metrics["skill_calls"] = ("NUMERIC", sum(row["calls"].values()))
+            if report["suite"].startswith("travel-language-"):
+                metrics["model_calls"] = ("NUMERIC", row["model_calls"])
+                for key in ("input_tokens", "output_tokens"):
+                    if row[key] is not None:
+                        metrics[key] = ("NUMERIC", row[key])
             if row is case["turns"][-1]:
                 metrics["task_pass"] = ("BOOLEAN", int(case["passed"]))
             for metric, (kind, value) in metrics.items():
@@ -29,7 +34,10 @@ def scores(report):
                     "name": name,
                     "dataType": kind,
                     "value": value,
-                    "comment": f"{report['suite']}/{report['retrieval']}/{case['name']}/{row['turn']}",
+                    "comment": (
+                        f"{report['suite']}/{report['parser']}/{report['retrieval']}/"
+                        f"{case['name']}/{row['turn']}/{row['failure'] or 'ok'}"
+                    ),
                 }
 
 
@@ -47,7 +55,8 @@ def publish(report, spans):
         ]
         if (
             not ids
-            or len(ids) != report["summary"]["expected_turns"]
+            or len(ids) != report["summary"]["turns"]
+            or any(not case["turns"] for case in report["cases"])
             or len(set(ids)) != len(ids)
             or Counter(ids) != Counter(roots)
             or any(f"{s.context.trace_id:032x}" not in ids for s in spans)

@@ -20,6 +20,7 @@ class Turn:
     contains: tuple[str, ...] = ()
     action: Literal["new", "replay", "stale", "foreign", "key_conflict"] = "new"
     http: int = 200
+    allow_model: bool = False
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class Scenario:
     preference: str | None = None
     weather: tuple[int | Literal["timeout"], ...] = ()
     denied: bool = False
+    group: str = "regression"
 
 
 TRIP = "2026-12-21从北京去杭州出差三天"

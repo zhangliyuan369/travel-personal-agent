@@ -21,6 +21,8 @@ from travel.main import create_app
 from travel.policy import PolicyService
 from travel.telemetry import Telemetry
 
+from . import language
+from .diagnostics import Provider, failure, observe
 from .scenarios import CASES, Scenario, Turn
 
 URL = "/api/v1/plans"
@@ -89,6 +91,9 @@ def grade(turn: Turn, response, spans, previous, mode):
     tools = [s for s in spans if s.name.startswith("skill.")]
     actual = Counter(s.name.removeprefix("skill.") for s in tools)
     outcome, trajectory = [], []
+    metrics = observe(spans)
+    if metrics["model_calls"] > int(turn.allow_model):
+        trajectory.append("model_budget")
     if len(roots) != 1 or any(f"{s.context.trace_id:032x}" != trace_id for s in spans):
         trajectory.append("trace")
     if actual != Counter(turn.calls):
@@ -132,6 +137,7 @@ def grade(turn: Turn, response, spans, previous, mode):
                     ):
                         trajectory.append("dependency_order")
     return {
+        **metrics,
         "trace_id": trace_id,
         "calls": dict(actual),
         "outcome": outcome,
@@ -204,13 +210,14 @@ def execute(case: Scenario, client, path, sink, mode):
             history.append((key, response.json()))
         result["state"] = check_state(path, client, history, case.preference)
         result.update(turn=number, latency_ms=elapsed, http=response.status_code)
+        result["failure"] = failure(result)
         rows.append(result)
         if response.status_code != turn.http:
             break
     return rows
 
 
-def run_case(case, traces, models, mode):
+def run_case(case, traces, models, mode, llm=None):
     sink = InMemorySpanExporter()
     provider = TracerProvider(
         resource=Resource({"service.name": "travel-eval", "service.version": VERSION}),
@@ -223,6 +230,7 @@ def run_case(case, traces, models, mode):
         app = create_app(
             path,
             {"first": "alice", "second": "bob"},
+            extractor=llm.extractor() if llm else None,
             telemetry=Telemetry(provider),
             policies=PolicyService(models=models),
             grants={"alice": frozenset({"budget_estimate"})} if case.denied else None,
@@ -237,17 +245,24 @@ def run_case(case, traces, models, mode):
     return {"name": case.name, "passed": passed, "turns": rows}
 
 
-def evaluate(cases=CASES, models=None):
+def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
     mode = "bge_m3+bm25+rrf+reranker" if models is not None else "bm25"
     results, traces = [], []
     for case in cases:
         try:
-            results.append(run_case(case, traces, models, mode))
+            results.append(run_case(case, traces, models, mode, llm))
         except Exception as exc:  # noqa: BLE001 - isolate each scenario
             # An unexpected crash counts as a failed task. Never export raw exception text.
             results.append(
                 {"name": case.name, "passed": False, "turns": [], "error": type(exc).__name__}
             )
+    for case, result in zip(cases, results, strict=True):
+        result["group"] = case.group
+        result["failure"] = (
+            "exception"
+            if result.get("error")
+            else next((r["failure"] for r in result["turns"] if r["failure"]), None)
+        )
     rows = [row for case in results for row in case["turns"]]
     times = sorted(row["latency_ms"] for row in rows)
     passed = sum(c["passed"] for c in results)
@@ -257,6 +272,22 @@ def evaluate(cases=CASES, models=None):
         "task_pass_at_1": passed / len(results),
         "turns": len(rows),
         "expected_turns": sum(len(c.turns) for c in cases),
+        "groups": {
+            g: {
+                "passed": sum(r["passed"] for r in results if r["group"] == g),
+                "total": sum(r["group"] == g for r in results),
+            }
+            for g in sorted({c.group for c in cases})
+        },
+        "failure_counts": dict(Counter(r["failure"] for r in results if r["failure"])),
+        "model_calls": sum(r["model_calls"] for r in rows),
+        "usage_missing": sum(r["usage_missing"] for r in rows),
+        "input_tokens": sum(r["input_tokens"] or 0 for r in rows)
+        if any(r["input_tokens"] is not None for r in rows)
+        else None,
+        "output_tokens": sum(r["output_tokens"] or 0 for r in rows)
+        if any(r["output_tokens"] is not None for r in rows)
+        else None,
         "failed_cases": [c["name"] for c in results if not c["passed"]],
         "skill_calls": sum(sum(r["calls"].values()) for r in rows),
         "failed_turns": {
@@ -267,23 +298,49 @@ def evaluate(cases=CASES, models=None):
             for p in (50, 95)
         },
     }
-    return {"suite": VERSION, "retrieval": mode, "summary": summary, "cases": results}, traces
+    return {
+        "suite": suite,
+        "parser": "rules+agentscope" if llm else "rules",
+        "model": llm.model if llm else None,
+        "retrieval": mode,
+        "summary": summary,
+        "cases": results,
+    }, traces
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=[case.name for case in CASES])
+    parser.add_argument(
+        "--suite", choices=["regression", "language", "probes"], default="regression"
+    )
+    parser.add_argument(
+        "--llm", action="store_true", help="Allow AgentScope fallback for the language suite"
+    )
+    parser.add_argument("--case")
     parser.add_argument("--models", type=Path, help="Load local BGE encoder and reranker once")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--langfuse", action="store_true")
     args = parser.parse_args()
+    if args.llm and args.suite == "regression":
+        parser.error("--llm requires --suite language or probes")
+    try:
+        llm = Provider.from_env() if args.llm else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    cases, version = {
+        "regression": (CASES, VERSION),
+        "language": (language.CASES, language.VERSION),
+        "probes": (language.PROBES, "travel-language-probes-v1"),
+    }[args.suite]
+    selected = [case for case in cases if not args.case or case.name == args.case]
+    if not selected:
+        parser.error("Unknown case in selected suite")
     models = None
     if args.models:
         from travel.bge import BGE
 
         models = BGE(args.models)
-    selected = [case for case in CASES if not args.case or case.name == args.case]
-    report, traces = evaluate(selected, models)
+    report, traces = evaluate(selected, models, llm, version)
     if args.langfuse:
         from .publish import publish
 

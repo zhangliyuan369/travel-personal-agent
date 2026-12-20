@@ -358,3 +358,24 @@ def test_evaluation_export_failure(collector):
     assert rejected["stage"] == "scores" and not rejected["ok"]
     assert rejected["scores"] == 0
     assert report["summary"]["passed"] == 1
+
+
+def test_language_scores_on_early_failure(collector):
+    import json
+
+    from evals import language
+    from evals.e2e import evaluate
+    from evals.publish import publish
+    from evals.scenarios import Scenario
+
+    _, calls = collector
+    unknown = next(c for c in language.CASES if c.name == "temperature").turns[0]
+    report, spans = evaluate(
+        [Scenario("early_stop", (unknown, unknown))], suite=language.VERSION
+    )
+    assert report["summary"]["turns"] == 1 and report["summary"]["expected_turns"] == 2
+    assert report["summary"]["passed"] == 0
+    assert publish(report, spans) == {"ok": True, "traces": 1, "scores": 7}
+    scores = json.loads(calls[-1][2])
+    assert any(s["name"] == "travel.task_pass" and s["value"] == 0 for s in scores)
+    assert all(s["comment"].endswith("/unparsed") for s in scores)
