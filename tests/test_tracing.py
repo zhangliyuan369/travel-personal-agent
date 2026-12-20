@@ -223,3 +223,36 @@ def test_plan_trace_contains_dependencies_and_attempts(collector):
             assert values["depends_on"] == "budget_estimate"
         tool = next(s for s in spans if s.name == "skill." + values["skill"])
         assert tool.parent_span_id == node.span_id
+
+
+def test_hotel_choice_trace_contains_source_only(collector):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    _, calls = collector
+    with TestClient(from_env()) as client:
+        headers = {"Authorization": "Bearer private-token", "Idempotency-Key": "private-key"}
+        saved = client.put(
+            "/api/v1/preferences",
+            headers=headers,
+            json={"hotel": "Private Lodge", "expected_version": 0},
+        )
+        assert saved.status_code == 200
+        r = client.post(
+            "/api/v1/plans",
+            headers=headers,
+            json={"session_id": "hidden-session", "message": "酒店按之前的偏好"},
+        )
+        assert r.json()["hotel_choice"]["preferred"] == "Private Lodge"
+    spans = []
+    for _, _, body in calls:
+        for value in [b"Private Lodge", b"private-key", b"hidden-session"]:
+            assert value not in body
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans:
+            for scope in resource.scope_spans:
+                spans.extend(scope.spans)
+    memory = next(s for s in spans if s.name == "plan.memory")
+    assert any(
+        a.key.endswith(".source") and a.value.string_value == "saved" for a in memory.attributes
+    )

@@ -89,6 +89,10 @@ class Journal(Generic[T]):
                 )
             """)
 
+            if self.table == "plan_turns":
+                db.execute("""CREATE INDEX IF NOT EXISTS plan_session
+                    ON plan_turns(owner, json_extract(receipt, '$.session_id'))""")
+
     def latest(self, owner: str, run_id: UUID) -> T:
         with closing(sqlite3.connect(self.path)) as db:
             return self._latest(db, owner, run_id)

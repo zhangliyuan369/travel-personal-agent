@@ -19,7 +19,7 @@ from .telemetry import Telemetry
 from .weather import WeatherQuery
 
 Intent = Literal["weather_query", "budget_estimate", "trip_compare"]
-DATE = r"(?:今天|明天|后天|下周[一二三四五六日天]|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+DATE = r"(?:今天|明天|后天|下周[一二三四五六日天]?|[0-9]{4}-[0-9]{2}-[0-9]{2})"
 CITY = r"[一-龥]{2,12}"
 COUNT = r"(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十])"
 CHINESE = dict(zip("一二三四五六七八九十", range(1, 11), strict=True), 两=2)
@@ -47,11 +47,14 @@ class Patch(Slots):
 
 
 class Trip(Slots):
+    pending_week_start: date | None = None
     start_date: date | None = None
     budget: Budget = Field(default_factory=Budget)
 
 
 def resolve_date(text: str, today: date) -> date:
+    if text == "下周":
+        raise ValueError("出发日尚未确定")
     if text.startswith("下周"):
         index = "一二三四五六日".index(text[-1].replace("天", "日"))
         return today + timedelta(days=7 - today.weekday() + index)
@@ -62,12 +65,24 @@ def resolve_date(text: str, today: date) -> date:
 
 def merge(previous: Trip, patch: Patch, today: date) -> Trip:
     fields = patch.model_dump(exclude_none=True, exclude={"budget", "intents", "departure"})
-    if patch.departure:
+    if patch.departure == "下周":
+        # Store the start of the requested week without assuming Monday is travel day.
+        fields["pending_week_start"] = resolve_date("下周一", today)
+        fields["start_date"] = None
+    elif patch.departure:
         fields["start_date"] = resolve_date(patch.departure, today)
+        fields["pending_week_start"] = None
     before = previous.model_dump()
     budget = before["budget"]
     # A corrected place or date can invalidate previously quoted prices.
     changed = {k for k, v in fields.items() if before[k] is not None and before[k] != v}
+    if "pending_week_start" in changed and fields["start_date"] is not None:
+        # Refining the original week can retain quotes. Moving to another
+        # week invalidates them just like changing a confirmed date.
+        if not 0 <= (fields["start_date"] - previous.pending_week_start).days < 7:
+            changed.add("start_date")
+    elif "pending_week_start" in changed:
+        changed.add("start_date")
     if "city" in changed:
         before["region"] = None
     if changed & {"city", "region", "origin", "start_date", "days"}:

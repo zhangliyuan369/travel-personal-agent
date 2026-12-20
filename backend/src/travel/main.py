@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .plan_api import plan_router
 from .planning import Plan, Planner
+from .preferences import Preferences, preference_router
 from .runs import Conflict, Journal, NotFound, Receipt, RunStore, Turn
 from .runtime import BudgetRuntime, ModelUnavailable
 from .skill_api import skill_router
@@ -30,6 +31,7 @@ def create_app(
     extractor: Extractor | None = None,
     telemetry: Telemetry | None = None,
     *,
+    preferences: Preferences | None = None,
     grants: dict[str, frozenset[str]] | None = None,
     weather_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
@@ -45,7 +47,8 @@ def create_app(
     registry = build_registry(tracing, OpenMeteo(weather_client))
 
     plan_store = Journal(path, "plan_turns", Plan)
-    planner = Planner(plan_store, registry, extractor)
+    profiles = preferences or Preferences(path)
+    planner = Planner(plan_store, registry, extractor, preferences=profiles)
 
     def permissions(owner: str) -> frozenset[str]:
         if grants is None:
@@ -57,16 +60,18 @@ def create_app(
         try:
             store.initialize()
             plan_store.initialize()
+            await asyncio.to_thread(profiles.initialize)
             yield
         finally:
             try:
                 if extractor:
                     await extractor.close()
             finally:
+                await asyncio.to_thread(profiles.close)
                 await weather_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
-    app = FastAPI(title="差旅助手", version="0.6.0", lifespan=lifespan)
+    app = FastAPI(title="差旅助手", version="0.7.0", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
 
     def authenticate(
@@ -79,6 +84,7 @@ def create_app(
 
     app.include_router(skill_router(registry, authenticate, permissions, extractor))
 
+    app.include_router(preference_router(profiles, authenticate, permissions))
     app.include_router(plan_router(planner, authenticate, permissions))
 
     @app.get("/healthz")
@@ -148,9 +154,13 @@ def from_env() -> FastAPI:
         extractor = AgentScopeExtractor(
             model, os.environ["TRAVEL_MODEL_KEY"], os.environ.get("TRAVEL_MODEL_URL")
         )
+    path = Path(os.environ.get("TRAVEL_DB", "var/travel.sqlite3"))
     return create_app(
-        Path(os.environ.get("TRAVEL_DB", "var/travel.sqlite3")),
+        path,
         {token: "local"},
         extractor,
         tracing_from_env(),
+        preferences=Preferences(
+            path, os.getenv("TRAVEL_POSTGRES_DSN"), os.getenv("TRAVEL_REDIS_URL")
+        ),
     )

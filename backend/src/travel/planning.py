@@ -9,10 +9,12 @@ from uuid import uuid4
 
 from pydantic import Field, ValidationError, model_validator
 
-from .budget import REQUIRED, StrictModel
+from .budget import REQUIRED, Option, StrictModel
 from .dag import execute_dag
 from .extraction import Extractor, UnsupportedInput
 from .intents import Intent, Patch, Trip, extract_patch, merge
+from .memory import HotelChoice, HotelRequest, recommend, resolve_choice, split_request
+from .preferences import Preferences
 from .registry import Registry, SkillFailure
 from .runs import Journal, RequestRef, Snapshot
 from .telemetry import metadata
@@ -25,6 +27,7 @@ Status = Literal["WAITING_INPUT", "SUCCEEDED", "PARTIAL", "FAILED"]
 
 
 class PlanTurn(RequestRef):
+    hotel_request: HotelRequest | None = None
     message: str | None = Field(default=None, min_length=1, max_length=5000)
     updates: Patch | None = None
 
@@ -50,6 +53,7 @@ class Step(StrictModel):
 
 
 class Plan(Snapshot):
+    hotel_choice: HotelChoice | None = None
     status: Status
     trip: Trip
     intents: list[Intent]
@@ -167,8 +171,13 @@ def _prepare(
 ) -> Step | None:
     """Return a zero-call outcome, or None when the skill must be invoked."""
     if skill == "weather_query":
+        gaps = []
         if not trip.city:
-            return Step(skill=skill, status="WAITING_INPUT", missing=["city"])
+            gaps.append("city")
+        if trip.pending_week_start:
+            gaps.append("departure")
+        if gaps:
+            return Step(skill=skill, status="WAITING_INPUT", missing=gaps)
         return _cached_weather(old, trip, now, requested=requested)
 
     missing = _cost_gaps(skill, trip)
@@ -208,6 +217,7 @@ def _summarize(tasks: list[Step]) -> tuple[Status, list[str], str]:
         labels = {
             **REQUIRED,
             "city": "目的城市",
+            "departure": "具体出发日期",
             "region": "目的地所在省或州",
             "comparison_quotes": "至少两家酒店的每晚价格",
         }
@@ -230,8 +240,11 @@ class Planner:
         registry: Registry,
         extractor: Extractor | None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        preferences: Preferences,
     ):
         self.store = store
+        self.preferences = preferences
         self.registry = registry
         self.tracing = registry.tracing
         self.extractor = extractor
@@ -270,11 +283,13 @@ class Planner:
                             regions.add(parts[1])
             with self.tracing.span("plan.extract"):
                 try:
+                    request = turn.hotel_request
                     if turn.updates is not None:
                         patch, route = turn.updates, "structured"
                     else:
+                        message, request = split_request(turn.message, request)
                         patch, route = await extract_patch(
-                            turn.message,
+                            message,
                             regions,
                             old.missing if old else [],
                             self.extractor,
@@ -284,8 +299,12 @@ class Planner:
                         exclude_none=True
                     ):
                         patch = patch.model_copy(update={"budget": None})
-                    if not patch.intents and not patch.model_dump(
-                        exclude_none=True, exclude={"intents"}, exclude_defaults=True
+                    if (
+                        not request
+                        and not patch.intents
+                        and not patch.model_dump(
+                            exclude_none=True, exclude={"intents"}, exclude_defaults=True
+                        )
                     ):
                         raise UnsupportedInput()
                     trip = merge(
@@ -294,14 +313,35 @@ class Planner:
                 except (ValidationError, ValueError) as exc:
                     raise UnsupportedInput() from exc
                 intents = list(dict.fromkeys((old.intents if old else []) + patch.intents))
-                if patch.budget and not {"budget_estimate", "trip_compare"}.intersection(
-                    intents
-                ):
+                if (patch.budget or (request and request.mode != "off")) and not {
+                    "budget_estimate",
+                    "trip_compare",
+                }.intersection(intents):
                     intents.append("budget_estimate")
                 if not intents:
                     raise UnsupportedInput()
                 authorize(intents, allowed)
                 metadata(root, route=route, intent_count=len(intents))
+
+            choice = None
+            if request or (old and old.hotel_choice):
+                with self.tracing.span("plan.memory") as span:
+                    choice = await asyncio.to_thread(
+                        resolve_choice,
+                        request,
+                        old.hotel_choice if old else None,
+                        self.preferences,
+                        self.store,
+                        owner,
+                        turn.session_id,
+                        allowed,
+                    )
+                    metadata(
+                        span,
+                        source=choice.source if choice else "off",
+                        found=int(bool(choice and choice.preferred)),
+                        unavailable=int(bool(choice and choice.unavailable)),
+                    )
 
             # Only requested and authorized nodes may enter the graph. A
             # standalone comparison can still calculate its own costs.
@@ -321,7 +361,28 @@ class Planner:
             tasks = await execute_dag(graph, run_node)
             execution_ms = round(1000 * (perf_counter() - started), 3)
             status, missing, answer = _summarize(tasks)
+            if choice:
+                cost = next(
+                    (
+                        task
+                        for task in tasks
+                        if task.skill != "weather_query"
+                        and task.status == "SUCCEEDED"
+                        and task.result
+                    ),
+                    None,
+                )
+                options = (
+                    [Option.model_validate(o) for o in cost.result["options"]] if cost else []
+                )
+                answer += "\n" + recommend(choice, options)
+                if choice.unavailable and status == "SUCCEEDED":
+                    status = "PARTIAL"
+                elif not choice.unavailable and not choice.preferred:
+                    missing.append("preferred_hotel")
+                    status = "WAITING_INPUT"
             plan = Plan(
+                hotel_choice=choice,
                 run_id=turn.run_id or uuid4(),
                 session_id=turn.session_id,
                 version=(turn.expected_version or 0) + 1,

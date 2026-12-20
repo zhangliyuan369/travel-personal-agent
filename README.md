@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.6.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.7.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S09 费用估算和 S10 酒店方案比较。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -28,6 +28,54 @@ export TRAVEL_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe())
 echo "$TRAVEL_TOKEN"
 python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 ```
+
+## 跨会话酒店偏好
+
+安装开发依赖后运行 `python examples/memory.py`。示例使用独立的临时 SQLite 库和示例房价，不接触现有偏好，不需要模型和天气服务。它先保存亚朵，再模拟本次改住全季，最后从新会话核验长期偏好。
+
+### 如何写入、读取和清除
+
+先通过已认证的 `GET /api/v1/preferences` 读取当前版本。新用户返回 `{"version":0,"hotel":null}`。保存时调用 `PUT /api/v1/preferences`，附上新的 Idempotency-Key。两种请求体任选其一。
+
+```json
+{"expected_version":0,"message":"请记住，我以后出差优先住亚朵"}
+```
+
+```json
+{"expected_version":0,"hotel":"亚朵"}
+```
+
+接口按服务端认证身份操作，要求具有预算或比价权限。仅识别上述明确的保存句式及少量变体，其他酒店名可直接提交 hotel。普通聊天、计划执行和模型输出都不会写入长期偏好。写成功后版本递增。最近一次写入用相同键、原版本和同一酒店重试可返回当前回执。旧版本更新返回 409，请重新读取并确认。清除时提交最新版本与显式的 `"hotel":null`。清除影响后续偏好读取，已提交的历史计划及其原回执仍保留。
+
+### 如何应用偏好
+
+在 `POST /api/v1/plans` 的 message 中加入下列短句，或在请求体顶层与 message 或 updates 并列提供 hotel_request。新计划默认不读取偏好。
+
+| 消息中的独立短句 | hotel_request | 作用 |
+| --- | --- | --- |
+| 酒店按之前的偏好 | `{"mode":"saved"}` | 读取当前用户的长期酒店偏好，后续修改同一计划时重新校验版本 |
+| 这次住全季 | `{"mode":"temporary","hotel":"全季"}` | 在该计划内覆盖长期偏好，保留原报价和预算 |
+| 还是住刚才那家 | `{"mode":"recent"}` | 只在当前用户、同一 session_id 的最近 10 条计划回执中找有权访问的明确选择 |
+| 这次不考虑酒店偏好 | `{"mode":"off"}` | 关闭该计划的偏好应用，保留长期记录 |
+
+同一轮给出本次酒店和历史偏好时，本次酒店优先。两条互相矛盾的临时选择返回 422。短期记忆仅引用酒店名，不继承其他计划的价格、住宿标准或行程。推荐结果不会自动成为偏好。未找到偏好时追问本次选择。仅提到“下周”时，pending_week_start 记录该周周一，实际 start_date 仍为空，天气任务等待具体日期。
+
+返回的 hotel_choice 区分来源 source、偏好 preferred 与推荐 recommended。酒店名按完整名称匹配。优先选择同时满足总预算和用户提供的住宿标准的偏好酒店，否则从已核算的可行报价中找总价最低的备选。缺少标准时仅展示核算结果。此处没有对接企业报销审批。例如亚朵每晚 480 元、全季每晚 380 元，两晚均在总预算内。住宿标准每晚 500 元时可推荐偏好的亚朵，标准降至 400 元时改为建议全季。
+
+### 可选 PostgreSQL 和 Redis
+
+默认在本机 SQLite 保存偏好。安装 `python -m pip install -e ".[dev,memory]"` 后，可在服务端设置以下环境变量再启动。密钥由本地环境注入，不要提交到仓库。
+
+| 变量 | 行为 |
+| --- | --- |
+| TRAVEL_POSTGRES_DSN | 指向独立 PostgreSQL 数据库，启动时建 travel_preferences 表。仅替换长期偏好存储，计划和短期历史仍使用 TRAVEL_DB。切换后端不会迁移旧数据 |
+| TRAVEL_REDIS_URL | 启用 Redis 偏好缓存，TTL 300 秒。未配置时直接读取数据库，Redis 断开或缓存格式损坏时回源 |
+
+每次更新在数据库事务中校验版本并生成随机缓存标识，提交后删除旧缓存。读取时先查数据库的当前标识，再读 Redis，即使旧请求晚到并回填旧键，后续读取也不会使用旧键。此策略每次仍有一次数据库查询，单字段偏好可保持缓存关闭。已配置的数据库启动失败会阻止启动。运行中无法读取偏好时，计划仍可返回费用核算结果并提示偏好不可用。
+
+默认启动工厂仅供单用户本地运行。多用户接入应使用 create_app 提供的令牌与独立用户标识映射，不能让不同用户共用 local 身份。追踪中的 plan.memory 仅记录来源、是否命中与是否不可用，不上传酒店名。
+
+用 `python -m pytest -q tests/test_memory.py` 检查隔离、选择优先级、运行结果和真实写入状态。另可用独立的测试库设置 TRAVEL_TEST_POSTGRES_DSN 和 TRAVEL_TEST_REDIS_URL 后运行 `python -m pytest -q tests/test_preference_services.py`。集成测试会建表并写入随机测试用户，未提供测试服务时自动跳过。
 
 ## 四轮跑通天气、酒店比较与预算核算
 
@@ -132,7 +180,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 - HTTP 200 表示本轮处理结束。缺少数据时返回 WAITING_INPUT 和缺失字段，补充时带上 run_id 与最新 expected_version。SUCCEEDED 表示核算完成，即使所有选项都超预算也会返回差额。
 - 提交新一轮时换请求键。相同用户、相同键与内容返回当时的回执。请求键冲突或版本过期返回 409。修改同一预算任务生成下一版回执。更新中省略的字段保留，显式 null 清空该字段，更新 hotels 会整组替换。改变住宿晚数不会自动推算其他费用。
 - 金额最多两位小数，建议用字符串提交，返回值以十进制字符串表示。缺失 nightly_cap 时超标额为 null。非住宿费用为零需要显式填 0。
-- 当前同步返回核算结果。原设计中的异步队列、SSE、行程规划、政策检索与长期记忆尚未接入。
+- 当前同步返回核算结果。原设计中的异步队列、SSE、行程排程和政策检索尚未接入。酒店偏好请使用 /api/v1/plans。
 
 等价的结构化请求如下。
 
@@ -191,7 +239,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 ## 可选的 Langfuse 追踪
 
-本项目通过独立的 OpenTelemetry Provider 向 [Langfuse OTLP 接收端](https://langfuse.com/integrations/native/opentelemetry) 批量发送数据。可单独安装 `python -m pip install -e ".[dev,trace]"`，也可用 `.[dev,agent,trace]` 启用所有开发依赖。在启动服务的终端配置以下环境变量，密钥请通过本地凭据管理方式注入。
+本项目通过独立的 OpenTelemetry Provider 向 [Langfuse OTLP 接收端](https://langfuse.com/integrations/native/opentelemetry) 批量发送数据。可单独安装 `python -m pip install -e ".[dev,trace]"`，也可用 `.[dev,agent,trace,memory]` 启用所有开发依赖。在启动服务的终端配置以下环境变量，密钥请通过本地凭据管理方式注入。
 
 | 变量 | 值 |
 | --- | --- |
@@ -211,7 +259,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 默认数据库为 `var/travel.sqlite3`，可通过 TRAVEL_DB 更改文件路径。数据库存储报价、回执和请求指纹，本地启动工厂只使用一个固定用户 local，轮换令牌不会切换身份。请仅在个人本机运行。单进程对同键的文本请求合并调用，跨进程只保证一个版本落库。
 
-在安装开发依赖的 Python 环境运行以下命令。仅安装 dev 时会跳过依赖 agent 或 trace 的集成测试。全量测试使用实际 AgentScope SDK、预设模型与天气响应、本机 OTLP 接收端，不需要外部账号。
+在安装开发依赖的 Python 环境运行以下命令。仅安装 dev 时会跳过依赖 agent 或 trace 的集成测试。测试使用实际 AgentScope SDK、预设模型与天气响应、本机 OTLP 接收端。两项数据库联调测试另需配置隔离的 PostgreSQL 与 Redis。
 
 ```bash
 python -m pytest -q
