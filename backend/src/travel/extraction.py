@@ -3,6 +3,7 @@
 import re
 from decimal import Decimal
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from .budget import Budget, Change
 from .telemetry import Telemetry
@@ -32,11 +33,18 @@ class AgentScopeExtractor:
         from agentscope.credential import OpenAICredential
         from agentscope.model import OpenAIChatModel
 
+        # AgentScope forces GenerateStructuredOutput by name. Bailian's
+        # thinking mode is incompatible with this tool_choice.
+        endpoint = urlsplit(base_url or "")
+        bailian = endpoint.hostname == "dashscope.aliyuncs.com" and model.startswith(
+            ("qwen3.7-flash", "qwen3.7-plus")
+        )
         self.model = OpenAIChatModel(
             credential=OpenAICredential(api_key=api_key, base_url=base_url),
             model=model,
             stream=False,
             max_retries=0,
+            extra_body={"enable_thinking": False} if bailian else None,
             client_kwargs={"max_retries": 0, "timeout": 20},
         )
 

@@ -142,3 +142,37 @@ def test_model_usage_privacy_and_call_limit(tmp_path, monkeypatch):
             trace["travel.chat"].attributes["langfuse.observation.metadata.route"]
             == "agentscope"
         )
+
+
+@pytest.mark.parametrize(
+    "model,endpoint,expected",
+    [
+        (
+            "qwen3.7-flash",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            {"enable_thinking": False},
+        ),
+        (
+            "qwen3.7-plus",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            {"enable_thinking": False},
+        ),
+        ("qwen3.7-flash", "http://127.0.0.1:1/v1", None),
+        ("other-model", "https://dashscope.aliyuncs.com/compatible-mode/v1", None),
+    ],
+)
+def test_bailian_named_tool_mode(tmp_path, monkeypatch, model, endpoint, expected):
+    pytest.importorskip("agentscope")
+    extractor = AgentScopeExtractor(model, "fixture", endpoint)
+    create = AsyncMock(return_value=completion({"limit": 2500}))
+    monkeypatch.setattr(extractor.model.client.chat.completions, "create", create)
+    with TestClient(create_app(tmp_path / "db", {"token": "alice"}, extractor)) as client:
+        response = client.post(
+            "/api/v1/chat",
+            headers={"Authorization": "Bearer token", "Idempotency-Key": "sample"},
+            json={"session_id": "s", "message": "这趟开销最多2500元"},
+        )
+        assert response.status_code == 200
+    kwargs = create.await_args.kwargs
+    assert kwargs.get("extra_body") == expected
+    assert kwargs["tool_choice"]["function"]["name"] == "GenerateStructuredOutput"

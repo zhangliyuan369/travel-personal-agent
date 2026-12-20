@@ -342,6 +342,18 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 
 在 /api/v1/chat 中，每轮文本提取创建独立的 BudgetAgent。它只能调用一次 GenerateStructuredOutput，模型和 SDK 重试都已关闭。模型请求超时 20 秒，提取流程总超时 25 秒。规则命中与已完成请求的回放不会调用模型。只有通过校验的结果才能写入新版本，提取失败可用原请求键重试。
 
+### 用本地配置测试百炼
+
+安装 `python -m pip install -e ".[dev,agent,trace]"`。首次使用时将 [.env.example](.env.example) 复制为 `.env`，只在本地文件中填写与接入地域匹配的密钥。已有配置时请勿覆盖。不要提交或分享 `.env`。项目不会自动读取该文件。
+
+在已激活的虚拟环境中，从仓库根目录运行下面的命令。它显式加载配置，使用一条虚构的预算与天气需求测试模型，可能产生调用费用。天气响应固定。查看输出中 `model_calls`、`passed` 和 `skill_calls` 是否均为 1。
+
+```bash
+python -m dotenv -f .env run -- python -m evals.e2e --suite probes --case forecast_with_allowance --llm
+```
+
+要让本地服务也读取该文件，先按启动说明设置应用自己的 `TRAVEL_TOKEN`，然后运行 `python -m uvicorn travel.main:from_env --factory --host 127.0.0.1 --env-file .env`。两个凭据用途不同。北京地域兼容接口上的 Qwen3.7 Flash 和 Plus 会显式关闭思考模式，便于 AgentScope 指定结构化输出函数。
+
 ## 真实模型与中文需求提取评测
 
 [复现步骤、逐组结果与失败记录](docs/language-evaluation.md) · [中文场景](evals/language.py)

@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-agent = ["agentscope==2.0.13"]
+agent = ["agentscope==2.0.13", "python-dotenv[cli]>=1,<2"]
 rag = ["onnxruntime>=1.20,<2", "tokenizers>=0.21,<1", "numpy>=1.26,<3"]
 memory = ["psycopg[binary]>=3.2,<4", "redis>=5,<7"]
 trace = ["opentelemetry-sdk==1.46.2", "opentelemetry-exporter-otlp-proto-http==1.46.2"]
