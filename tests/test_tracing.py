@@ -131,3 +131,33 @@ def test_unsampled_turn_has_no_lookup_id(collector, monkeypatch):
         result = post(client)
         assert result.status_code == 200 and "x-trace-id" not in result.headers
     assert calls == []
+
+
+def test_skill_trace_has_no_arguments_or_output(collector):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    _, calls = collector
+    with TestClient(from_env()) as client:
+        response = client.post(
+            "/api/v1/skills/budget_estimate",
+            headers={"Authorization": "Bearer private-token"},
+            json={
+                "nights": 2,
+                "other_total": 5,
+                "limit": 1200,
+                "hotels": [{"name": "Private Lodge", "nightly": "234.56"}],
+            },
+        )
+        assert response.json()["result"]["options"][0]["total"] == "474.12"
+    spans = []
+    for _, _, body in calls:
+        packet = ExportTraceServiceRequest.FromString(body)
+        for resource in packet.resource_spans:
+            for scope in resource.scope_spans:
+                spans.extend(scope.spans)
+    assert {s.name for s in spans} == {"travel.skills", "skill.budget_estimate"}
+    assert all(s.trace_id.hex() == response.headers["X-Trace-Id"] for s in spans)
+    attrs = str([s.attributes for s in spans])
+    assert "Private Lodge" not in attrs and "474.12" not in attrs and "234.56" not in attrs

@@ -1,8 +1,8 @@
 # travel-personal-agent
 
-**V2 · 0.3.0 · 差旅预算比较 API**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.4.0 · 预算、方案比较与天气 API**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
-第一条可运行的业务流程覆盖 S09 费用估算和 S10 方案比较。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
+已接入 S03 天气查询、S09 费用估算和 S10 酒店方案比较。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
 ## 在本机启动
 
@@ -71,13 +71,48 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 }
 ```
 
+## 直接调用三个只读技能
+
+在接口页面完成授权后，用 `GET /api/v1/skills` 查看可用技能、超时和输入输出 Schema。展开 `POST /api/v1/skills/{name}`，在 name 填技能名，请求体直接放参数。此路径不要求模型、session_id 或幂等键，不修改聊天回执。响应包含 skill 和 result，需检查 result.status。
+
+| 技能名 | 输入 | 结果 |
+| --- | --- | --- |
+| budget_estimate | 上例中 budget 的内部对象 | 各项费用、余额和住宿超标额，缺项时列出 missing |
+| trip_compare | 同一行程的至少两个酒店报价，其他字段与估算相同 | 按总价排序，列出并列最低价酒店 cheapest、最高最低差价 price_spread、同时满足两项标准的 within_both_limits |
+| weather_query | 城市 city，可选省州 region | 当地当前天气和从当地当天起连续五天的预报，包括时区、时间和来源 |
+
+例如，name 填 `trip_compare`，提交以下内容。
+
+```json
+{
+  "limit":3000, "nights":2, "other_total":1500, "nightly_cap":400,
+  "hotels":[{"name":"亚朵","nightly":480},{"name":"全季","nightly":380}]
+}
+```
+
+全季总费用 2260 元，亚朵 2460 元，价差 200 元。两者均在总预算内，全季符合每晚住宿标准。若不提供 nightly_cap，within_both_limits 为 null。已提供全部信息但没有方案符合两项条件时返回空数组。
+
+再将 name 改为 `weather_query`，提交以下内容。
+
+```json
+{"city":"杭州","region":"浙江"}
+```
+
+天气调用把城市名发送给 [Open-Meteo 地理编码](https://open-meteo.com/en/docs/geocoding-api)，在服务端按省州过滤前三个候选，再将坐标发送给 [Open-Meteo 天气服务](https://open-meteo.com/en/docs)。优先使用中文地名。没有唯一匹配时返回 WAITING_INPUT，核对 candidates 后重新提交完整参数。该接口不记忆上次的地点。请结合返回的当地时间与日期阅读数据。服务不可用或数据不完整返回 502，超时返回 504。
+
+## 使用 AgentScope 选择一个技能
+
+配置下文的模型后，`POST /api/v1/ask` 接受单条只读问题，例如 `{"message":"浙江杭州这五天天气如何？"}`。此入口会向模型服务发送本轮问题，每次请求都可能产生费用。服务先筛选授权工具，再通过 AgentScope Toolkit 生成可见工具列表。模型只负责提出一次调用，应用核对参数后执行工具并直接返回结构化结果。模型没有选择工具或提出多个调用时返回 422。未配置模型时返回 503，可改用上面的直接调用。
+
+这两个入口不读取历史记录。需要连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可用三个技能。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
+
 ## 可选的 AgentScope 文本提取
 
 在同一虚拟环境中运行 `python -m pip install -e ".[dev,agent]"`，设置 TRAVEL_MODEL、TRAVEL_MODEL_KEY 和可选的 TRAVEL_MODEL_URL（兼容 Chat Completions 且支持指定工具调用的服务根地址，通常以 /v1 结尾），再启动服务。默认关闭，不需要密钥即可运行上述案例。
 
 若启用，规则无法完整解析时会把当前 message 发送给所配置的模型服务，可能产生费用。AgentScope 2.0 负责结构化提取。服务检查阿拉伯数字金额、明确的晚数和酒店名是否出现在原文，核算始终由 Python 执行。请复核返回的 budget，数字存在也可能被模型分错类别。不要将敏感资料或密钥写入聊天消息。
 
-每轮文本提取创建独立的 BudgetAgent。它只能调用一次 GenerateStructuredOutput，模型和 SDK 重试都已关闭。模型请求超时 20 秒，提取流程总超时 25 秒。规则命中与已完成请求的回放不会调用模型。只有通过校验的结果才能写入新版本，提取失败可用原请求键重试。
+在 /api/v1/chat 中，每轮文本提取创建独立的 BudgetAgent。它只能调用一次 GenerateStructuredOutput，模型和 SDK 重试都已关闭。模型请求超时 20 秒，提取流程总超时 25 秒。规则命中与已完成请求的回放不会调用模型。只有通过校验的结果才能写入新版本，提取失败可用原请求键重试。
 
 ## 可选的 Langfuse 追踪
 
@@ -93,7 +128,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 1. 检查 `GET /healthz` 中的 tracing。true 只表示导出器配置完成，不能证明平台已接收数据。
 2. 提交上面的报价请求，复制响应头 X-Trace-Id，在 Langfuse 中按 ID 查找。每个被采样的请求独立追踪。同一预算的多次修改可按根节点 metadata.run_id 关联。追踪遵循 OpenTelemetry 采样设置，未采样的请求没有该响应头。
 3. 展开 travel.chat。首次文本请求经过 turn.preflight 和 budget.route。只有需要模型时才有 budget.extract 和子节点 budget.model。写入新版本时 turn.commit 下有 budget.assess。同键重放沿用原回执，不重复核算。
-4. 追踪包含执行耗时、路由、结果状态、服务端生成的任务 UUID、版本、计数、模型名及服务商返回的 Token 数。业务埋点不采集用户原文、报价、用户身份、会话标识、请求键或异常原文。追踪覆盖进入业务处理的 chat 请求，不含鉴权失败、请求体校验失败与 GET 接口。
+4. 追踪包含执行耗时、路由、结果状态、服务端生成的任务 UUID、版本、计数、模型名及服务商返回的 Token 数。业务埋点不采集用户原文、报价、用户身份、会话标识、请求键或异常原文。追踪覆盖 chat 与只读技能执行。技能根节点 travel.skills 下记录 `skill.<名称>`，模型选工具时另有 skills.select。鉴权失败、进入处理器之前的校验失败和 GET 接口未埋点。
 
 未配置密钥或缺少追踪依赖时，服务记录警告并关闭追踪。异步导出失败或队列满时可能丢失追踪，不改变预算回执。不要将此追踪用作业务审计账本。
 
@@ -101,7 +136,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 默认数据库为 `var/travel.sqlite3`，可通过 TRAVEL_DB 更改文件路径。数据库存储报价、回执和请求指纹，本地启动工厂只使用一个固定用户 local，轮换令牌不会切换身份。请仅在个人本机运行。单进程对同键的文本请求合并调用，跨进程只保证一个版本落库。
 
-在安装开发依赖的 Python 环境运行以下命令。仅安装 dev 时会跳过依赖 agent 或 trace 的集成测试。全量测试使用实际 AgentScope SDK、预设模型响应和本机 OTLP 接收端，不需要外部账号。
+在安装开发依赖的 Python 环境运行以下命令。仅安装 dev 时会跳过依赖 agent 或 trace 的集成测试。全量测试使用实际 AgentScope SDK、预设模型与天气响应、本机 OTLP 接收端，不需要外部账号。
 
 ```bash
 python -m pytest -q

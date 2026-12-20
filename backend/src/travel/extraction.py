@@ -64,22 +64,24 @@ class AgentScopeExtractor:
         if not fields:
             raise UnsupportedInput()
         change = Change.model_validate(fields)
-        if change.nights is not None and not re.search(
-            rf"(?<![\d.+-]){change.nights}\s*晚", message
-        ):
-            raise UnsupportedInput()
-        amounts = [change.limit, change.other_total, change.nightly_cap]
-        for hotel in change.hotels or []:
-            if hotel.name not in message:
-                raise UnsupportedInput()
-            amounts.append(hotel.nightly)
-        # Reject ungrounded amounts. This check cannot establish their semantic roles.
-        numbers = {
-            Decimal(s) for s in re.findall(r"(?<![\d.,+-])\d+(?:\.\d+)?(?![\d.,])", message)
-        }
-        if any(value is not None and value not in numbers for value in amounts):
-            raise UnsupportedInput()
+        check_budget_source(change, message)
         return change
+
+
+def check_budget_source(change: Budget, message: str) -> None:
+    if change.nights is not None and not re.search(
+        rf"(?<![\d.+-]){change.nights}\s*晚", message
+    ):
+        raise UnsupportedInput()
+    amounts = [change.limit, change.other_total, change.nightly_cap]
+    for hotel in change.hotels or []:
+        if hotel.name not in message:
+            raise UnsupportedInput()
+        amounts.append(hotel.nightly)
+    # Reject ungrounded amounts. This check cannot establish their semantic roles.
+    numbers = {Decimal(s) for s in re.findall(r"(?<![\d.,+-])\d+(?:\.\d+)?(?![\d.,])", message)}
+    if any(value is not None and value not in numbers for value in amounts):
+        raise UnsupportedInput()
 
 
 def parse_explicit(message: str) -> Change | None:

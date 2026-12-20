@@ -118,3 +118,32 @@ def assess(budget: Budget) -> Assessment:
     else:
         lines.append("按所提供的住宿标准核算，实际报销以适用政策和审批为准。")
     return Assessment(status="SUCCEEDED", missing=[], options=options, answer="\n".join(lines))
+
+
+class Comparison(Budget):
+    """Alternative quotes for the same stay, with common non-hotel costs."""
+
+    hotels: list[Hotel] = Field(min_length=2, max_length=20)
+
+
+class Ranking(Assessment):
+    cheapest: list[str]
+    within_both_limits: list[str] | None
+    price_spread: Decimal | None
+
+
+def compare(budget: Comparison) -> Ranking:
+    assessment = assess(budget)
+    options = sorted(assessment.options, key=lambda o: o.total)
+    eligible = None
+    if options and budget.nightly_cap is not None:
+        eligible = [o.name for o in options if o.within_budget and o.lodging_excess == 0]
+    return Ranking(
+        status=assessment.status,
+        missing=assessment.missing,
+        options=options,
+        answer=assessment.answer,
+        cheapest=[o.name for o in options if o.total == options[0].total],
+        within_both_limits=eligible,
+        price_spread=options[-1].total - options[0].total if options else None,
+    )

@@ -8,14 +8,18 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .runs import Conflict, NotFound, Receipt, RunStore, Turn
 from .runtime import BudgetRuntime, ModelUnavailable
+from .skill_api import skill_router
+from .skills import DEFAULT_ACCESS, build_registry
 from .telemetry import Telemetry
 from .telemetry import from_env as tracing_from_env
+from .weather import OpenMeteo
 
 
 def create_app(
@@ -23,6 +27,9 @@ def create_app(
     identities: dict[str, str],
     extractor: Extractor | None = None,
     telemetry: Telemetry | None = None,
+    *,
+    grants: dict[str, frozenset[str]] | None = None,
+    weather_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     if not identities or any(
         not key.strip() or not user.strip() for key, user in identities.items()
@@ -31,6 +38,14 @@ def create_app(
     tracing = telemetry or Telemetry()
     store = RunStore(path, tracing)
     runtime = BudgetRuntime(store, extractor, tracing)
+
+    weather_client = httpx.AsyncClient(timeout=5, transport=weather_transport)
+    registry = build_registry(tracing, OpenMeteo(weather_client))
+
+    def permissions(owner: str) -> frozenset[str]:
+        if grants is None:
+            return DEFAULT_ACCESS
+        return frozenset(grants.get(owner, ()))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -42,9 +57,10 @@ def create_app(
                 if extractor:
                     await extractor.close()
             finally:
+                await weather_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
-    app = FastAPI(title="差旅预算助手", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="差旅助手", version="0.4.0", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
 
     def authenticate(
@@ -54,6 +70,8 @@ def create_app(
         if not user:
             raise HTTPException(401, "无效凭证", headers={"WWW-Authenticate": "Bearer"})
         return user
+
+    app.include_router(skill_router(registry, authenticate, permissions, extractor))
 
     @app.get("/healthz")
     def health():
@@ -65,6 +83,8 @@ def create_app(
 
     @app.get("/api/v1/runs/{run_id}")
     def get_run(run_id: UUID, owner: Annotated[str, Depends(authenticate)]) -> Receipt:
+        if "budget_estimate" not in permissions(owner):
+            raise HTTPException(403, "无预算核算权限")
         try:
             return store.latest(owner, run_id)
         except NotFound:
@@ -79,6 +99,8 @@ def create_app(
             str, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9._:-]{1,128}$")
         ],
     ) -> Receipt:
+        if "budget_estimate" not in permissions(owner):
+            raise HTTPException(403, "无预算核算权限")
         headers = {}
         try:
             with tracing.span("travel.chat", "chain", root=True) as span:
