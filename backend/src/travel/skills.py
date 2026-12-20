@@ -1,6 +1,9 @@
 """Travel skill definitions and server-side defaults."""
 
+import asyncio
+
 from .budget import Assessment, Budget, Comparison, Ranking, assess, compare, rank
+from .itinerary import ItineraryInput, ItineraryResult, solve
 from .registry import Registry, Skill
 from .telemetry import Telemetry
 from .weather import Forecast, OpenMeteo, WeatherQuery
@@ -14,7 +17,13 @@ async def _compare(args: Comparison, estimate: Assessment | None = None) -> Rank
     return rank(estimate) if estimate is not None else compare(args)
 
 
-DEFAULT_ACCESS = frozenset({"budget_estimate", "trip_compare", "weather_query"})
+async def _schedule(args: ItineraryInput) -> ItineraryResult:
+    return await asyncio.to_thread(solve, args)
+
+
+DEFAULT_ACCESS = frozenset(
+    {"budget_estimate", "trip_compare", "weather_query", "itinerary_plan"}
+)
 
 
 def build_registry(tracing: Telemetry, weather: OpenMeteo) -> Registry:
@@ -46,6 +55,16 @@ def build_registry(tracing: Telemetry, weather: OpenMeteo) -> Registry:
             Forecast,
             weather,
             timeout=12,
+        )
+    )
+    registry.register(
+        Skill(
+            "itinerary_plan",
+            "按固定会议、活动时间窗与明确的通勤时长安排日程。",
+            ItineraryInput,
+            ItineraryResult,
+            _schedule,
+            timeout=3,
         )
     )
     return registry

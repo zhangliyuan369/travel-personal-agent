@@ -13,6 +13,7 @@ from .budget import REQUIRED, Option, StrictModel
 from .dag import execute_dag
 from .extraction import Extractor, UnsupportedInput
 from .intents import Intent, Patch, Trip, extract_patch, merge
+from .itinerary_text import split_schedule
 from .memory import HotelChoice, HotelRequest, recommend, resolve_choice, split_request
 from .preferences import Preferences
 from .registry import Registry, SkillFailure
@@ -180,6 +181,26 @@ def _prepare(
             return Step(skill=skill, status="WAITING_INPUT", missing=gaps)
         return _cached_weather(old, trip, now, requested=requested)
 
+    if skill == "itinerary_plan":
+        missing = [
+            name
+            for name, value in (
+                ("city", trip.city),
+                ("departure", trip.start_date),
+                ("days", trip.days),
+                ("activities", trip.itinerary and trip.itinerary.activities),
+            )
+            if not value
+        ]
+        if missing:
+            return Step(skill=skill, status="WAITING_INPUT", missing=missing)
+        keys = ("city", "region", "start_date", "days", "itinerary")
+        if old and all(getattr(old.trip, k) == getattr(trip, k) for k in keys):
+            for task in old.tasks:
+                if task.skill == skill and task.status == "SUCCEEDED":
+                    return task.model_copy(update={"reused": True})
+        return None
+
     missing = _cost_gaps(skill, trip)
     if missing:
         return Step(skill=skill, status="WAITING_INPUT", missing=missing)
@@ -217,11 +238,22 @@ def _summarize(tasks: list[Step]) -> tuple[Status, list[str], str]:
         labels = {
             **REQUIRED,
             "city": "目的城市",
+            "days": "出行天数",
+            "activities": "活动、地点、第几天及时间窗",
             "departure": "具体出发日期",
             "region": "目的地所在省或州",
             "comparison_quotes": "至少两家酒店的每晚价格",
         }
-        prompts = [labels.get(k, k.removeprefix("hotels.") + "每晚价格") for k in missing]
+        suffixes = {
+            "hotels": "每晚价格",
+            "place": "地点",
+            "travel": "通勤分钟数",
+            "window": "的行程日、时间窗和停留时长",
+        }
+        prompts = []
+        for key in missing:
+            prefix, _, name = key.partition(".")
+            prompts.append(labels.get(key, name + suffixes.get(prefix, "") if name else key))
         lines.append("请补充" + "、".join(prompts) + "。")
         status = "WAITING_INPUT"
     elif all(t.status == "SUCCEEDED" for t in tasks):
@@ -284,10 +316,12 @@ class Planner:
             with self.tracing.span("plan.extract"):
                 try:
                     request = turn.hotel_request
+                    edit = None
                     if turn.updates is not None:
                         patch, route = turn.updates, "structured"
                     else:
                         message, request = split_request(turn.message, request)
+                        message, edit = split_schedule(message)
                         patch, route = await extract_patch(
                             message,
                             regions,
@@ -301,6 +335,7 @@ class Planner:
                         patch = patch.model_copy(update={"budget": None})
                     if (
                         not request
+                        and edit is None
                         and not patch.intents
                         and not patch.model_dump(
                             exclude_none=True, exclude={"intents"}, exclude_defaults=True
@@ -310,9 +345,15 @@ class Planner:
                     trip = merge(
                         old.trip if old else Trip(), patch, now.astimezone(SHANGHAI).date()
                     )
+                    if edit is not None:
+                        trip.itinerary = edit.apply(trip.itinerary)
                 except (ValidationError, ValueError) as exc:
                     raise UnsupportedInput() from exc
                 intents = list(dict.fromkeys((old.intents if old else []) + patch.intents))
+                if (
+                    edit is not None or patch.itinerary is not None
+                ) and "itinerary_plan" not in intents:
+                    intents.append("itinerary_plan")
                 if (patch.budget or (request and request.mode != "off")) and not {
                     "budget_estimate",
                     "trip_compare",
@@ -366,7 +407,7 @@ class Planner:
                     (
                         task
                         for task in tasks
-                        if task.skill != "weather_query"
+                        if task.skill in {"budget_estimate", "trip_compare"}
                         and task.status == "SUCCEEDED"
                         and task.result
                     ),
@@ -428,15 +469,23 @@ class Planner:
                 step = await self._query_weather(trip, allowed)
             else:
                 try:
+                    data = trip.budget.model_dump()
+                    if skill == "itinerary_plan":
+                        data = dict(
+                            trip.itinerary.model_dump(),
+                            start_date=trip.start_date,
+                            days=trip.days,
+                        )
                     result = await self.registry.invoke(
                         skill,
-                        trip.budget.model_dump(),
+                        data,
                         allowed,
                         upstream=parent.result if parent else None,
                     )
                     step = Step(
                         skill=skill,
                         status=result.status,
+                        error=getattr(result, "error", None),
                         attempts=1,
                         missing=result.missing,
                         summary=result.answer,

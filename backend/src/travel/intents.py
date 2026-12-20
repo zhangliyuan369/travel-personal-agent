@@ -14,11 +14,12 @@ from .extraction import (
     check_budget_source,
     parse_explicit,
 )
+from .itinerary import Schedule
 from .runtime import ModelUnavailable
 from .telemetry import Telemetry
 from .weather import WeatherQuery
 
-Intent = Literal["weather_query", "budget_estimate", "trip_compare"]
+Intent = Literal["weather_query", "budget_estimate", "trip_compare", "itinerary_plan"]
 DATE = r"(?:今天|明天|后天|下周[一二三四五六日天]?|[0-9]{4}-[0-9]{2}-[0-9]{2})"
 CITY = r"[一-龥]{2,12}"
 COUNT = r"(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十])"
@@ -26,6 +27,7 @@ CHINESE = dict(zip("一二三四五六七八九十", range(1, 11), strict=True),
 
 
 class Slots(StrictModel):
+    itinerary: Schedule | None = None
     origin: Label | None = None
     city: Label | None = None
     region: Label | None = None
@@ -42,7 +44,7 @@ class Slots(StrictModel):
 
 
 class Patch(Slots):
-    intents: list[Intent] = Field(default_factory=list, max_length=3)
+    intents: list[Intent] = Field(default_factory=list, max_length=4)
     departure: str | None = Field(default=None, pattern=f"^{DATE}$")
 
 
@@ -83,6 +85,9 @@ def merge(previous: Trip, patch: Patch, today: date) -> Trip:
             changed.add("start_date")
     elif "pending_week_start" in changed:
         changed.add("start_date")
+    if changed & {"city", "region", "start_date"}:
+        # Never shift a confirmed meeting to a different city/date implicitly.
+        before["itinerary"] = None
     if "city" in changed:
         before["region"] = None
     if changed & {"city", "region", "origin", "start_date", "days"}:
@@ -153,6 +158,8 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             rf"(?:目的地|城市|省份|地区)(?:是|为|改为)?({CITY})", clause
         ):
             put(fields, "region" if clause.startswith(("省份", "地区")) else "city", match[1])
+        elif match := re.fullmatch(rf"(?:出差|行程)?({COUNT})天", clause):
+            put(fields, "days", _number(match[1]))
         elif match := re.fullmatch(rf"(?:住|住宿)({COUNT})晚", clause):
             put(costs, "nights", _number(match[1]))
         elif match := re.fullmatch(
@@ -246,6 +253,8 @@ async def extract_patch(
         raise
     except Exception as exc:
         raise ModelUnavailable() from exc
+    if patch.itinerary is not None or "itinerary_plan" in patch.intents:
+        raise UnsupportedInput()
     for word in (
         patch.origin,
         patch.city,

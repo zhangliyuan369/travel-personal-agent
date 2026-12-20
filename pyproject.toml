@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "travel-personal-agent"
-version = "0.7.0"
+version = "0.8.0"
 description = "Personal travel assistant — auditable trip budget comparisons"
 requires-python = ">=3.11"
 dependencies = [
+    "ortools==9.15.6755",
     "fastapi>=0.115,<1",
     "pydantic>=2.11,<3",
     "uvicorn>=0.34,<1",

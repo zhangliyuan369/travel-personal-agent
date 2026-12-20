@@ -1,8 +1,8 @@
 # travel-personal-agent
 
-**V2 · 0.7.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.8.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
-已接入 S03 天气查询、S09 费用估算和 S10 酒店方案比较。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
+已接入 S03 天气查询、S07 行程排程、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
 ## 在本机启动
 
@@ -28,6 +28,46 @@ export TRAVEL_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe())
 echo "$TRAVEL_TOKEN"
 python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 ```
+
+## 行程排程与冲突检查
+
+运行 `python examples/itinerary.py` 可在临时数据库中完成四轮对话，无需模型和地图账号。要在服务上复现，使用 `POST /api/v1/plans`，每轮换新 Idempotency-Key，后续轮次带上同一 session_id、run_id 和最新 expected_version。
+
+| 本轮消息 | 结果 |
+| --- | --- |
+| 2026-12-21从北京去杭州出差三天，第二天下午两点到四点开会，有空去趟西湖 | 保留固定会议，追问地点和西湖的时间窗 |
+| 会议地点是会展中心，第二天16:00-17:20必去西湖60分钟 | 西湖改为必去，追问从会展中心到西湖的通勤时长 |
+| 会展中心到西湖通勤30分钟 | 会议 16:00 结束，西湖最晚 16:20 开始，少 10 分钟。任务返回 FAILED 和 infeasible |
+| 第二天16:00-18:00必去西湖60分钟 | 保留原会议，预留半小时通勤，16:30–17:30 游览西湖 |
+
+**结构化输入**　以下请求等价于直接提交已补齐的条件。
+
+```json
+{
+  "session_id": "hangzhou",
+  "updates": {
+    "city": "杭州",
+    "departure": "2026-12-21",
+    "days": 3,
+    "itinerary": {
+      "activities": [
+        {"name":"会议","place":"会展中心","day":2,"start":"14:00","end":"16:00"},
+        {"name":"西湖","place":"西湖","day":2,"start":"16:00","end":"18:00","duration":60,"required":true}
+      ],
+      "transfers": [{"origin":"会展中心","destination":"西湖","minutes":30}]
+    }
+  }
+}
+```
+
+- 自然语言使用[明确句式](backend/src/travel/itinerary_text.py)，同名活动与同方向路线按名称更新。文本模式中的“会议”指同一个活动。多场会议请使用各自不同的名称，提交结构化输入。updates.itinerary 每次整体替换，省略时沿用已有活动。修改已确定的城市、省份或出发日期会清空原排程条件，避免无意间移动固定会议。
+- 时间采用目的地当地 24 小时制，day 从 1 开始。每个活动指定某一天，最多 20 项，跨午夜活动需拆分。未给 duration 时占满整个时间窗，给出分钟数时可在窗内调整起点。required 默认为 true。未指定任何活动的日期不会自动填充景点。
+- transfers 为用户提供的单向通勤时间，不推断反向。可另给 itinerary.transfer_minutes 作为不同地点的统一耗时，有明确路线时优先使用路线值。同一地点按 0 分钟处理。仅检查同一天相邻活动之间的通勤，不推断首末段、跨日移动、营业时间或实时路况。
+- [求解器](backend/src/travel/itinerary.py) 按日运行 OR-Tools CP-SAT。每个活动对应一个节点，选中的相邻节点之间必须留足通勤。必去活动不可跳过。先尽量多安排活动，再减少未确认路线，最后倾向较早开始。未知路线只能用于提出补充问题。需要未确认路线时没有可交付的日程。
+- 返回前，独立校验器按原始条件核对日期、地点、必去项、时间窗、时长和通勤。结果在 tasks 中的 itinerary_plan.result 下，visits 列出已排活动，skipped 列出未排的可选项。infeasible 表示已确认的冲突或活动越界，solver_timeout 表示超时且未取得解。限时内找到可行解时可以交付，不承诺全局最优。
+- 费用、天气、排程分别计算。只改预算可复用已校验的排程。只改通勤可复用未变化的费用结果。费用核算依赖已提供的报价，当前求解器没有活动费用或天气约束。
+
+**专项评测**　运行 `python evals/itinerary_cases.py --count 500 --seed 8` 可复现[枚举对照实验](evals/itinerary_cases.py)。每例为单日 2–6 个活动，提供完整的有向通勤时间。独立基线按活动数量从大到小枚举所有候选顺序，遇到可行顺序即停止。核对是否有解及最多能安排几项。固定样本中 336 例可行、164 例不可行，500 例判断均一致。此结果只度量合成输入下的求解正确性。自然语言、多轮修改、回执重放和校验拦截另由 `python -m pytest -q tests/test_itinerary.py` 验证。
 
 ## 跨会话酒店偏好
 
@@ -124,13 +164,13 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 | --- | --- |
 | WAITING_INPUT | 查看 missing 和各任务状态，补齐本轮缺项 |
 | PARTIAL | 部分任务失败或预报范围不完全覆盖行程，查看 tasks |
-| FAILED | 全部任务失败，处理上游故障后用新请求键重试同一任务 |
+| FAILED | 查看 tasks 的 error。若排程无解，修改冲突约束后用新请求键继续同一任务 |
 | SUCCEEDED | 所有请求均已执行，仍需查看预算和住宿超标额 |
 
 - `GET /api/v1/plans/{run_id}` 获取最新版本。同键同内容重发返回原回执，旧版本修改或同键不同内容返回 409。预算聊天与多意图请求的键空间相互独立。
-- updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget。新意图追加到原任务，空值不清除历史字段。仅开放 weather_query、trip_compare、budget_estimate。变更酒店名单请在 updates 中提供完整 hotel_names。
+- updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget、itinerary。新意图追加到原任务，空值不清除历史字段。支持 weather_query、trip_compare、budget_estimate、itinerary_plan。变更酒店名单请在 updates 中提供完整 hotel_names。
 - 日期支持今天、明天、后天、下周一至下周日以及 YYYY-MM-DD，按北京时间在该轮解析后固定。天气以目的地当地日历日匹配。指定日期未指定天数时只取当天，未指定日期时展示当前情况和五日预报。地点、出发日期和天数均未变化时，天气结果可在同一北京时间自然日内复用 30 分钟。
-- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在 SQLite 写事务中等待外部服务。尚未接入自动订票、实时酒店询价或行程排程。
+- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在 SQLite 写事务中等待外部服务。尚未接入自动订票、实时酒店询价或地图服务。
 
 ## 任务依赖、失败与重算
 
@@ -180,7 +220,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 - HTTP 200 表示本轮处理结束。缺少数据时返回 WAITING_INPUT 和缺失字段，补充时带上 run_id 与最新 expected_version。SUCCEEDED 表示核算完成，即使所有选项都超预算也会返回差额。
 - 提交新一轮时换请求键。相同用户、相同键与内容返回当时的回执。请求键冲突或版本过期返回 409。修改同一预算任务生成下一版回执。更新中省略的字段保留，显式 null 清空该字段，更新 hotels 会整组替换。改变住宿晚数不会自动推算其他费用。
 - 金额最多两位小数，建议用字符串提交，返回值以十进制字符串表示。缺失 nightly_cap 时超标额为 null。非住宿费用为零需要显式填 0。
-- 当前同步返回核算结果。原设计中的异步队列、SSE、行程排程和政策检索尚未接入。酒店偏好请使用 /api/v1/plans。
+- 当前同步返回核算结果。原设计中的异步队列、SSE 和政策检索尚未接入。酒店偏好请使用 /api/v1/plans。
 
 等价的结构化请求如下。
 
@@ -194,7 +234,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 }
 ```
 
-## 直接调用三个只读技能
+## 直接调用四个只读技能
 
 在接口页面完成授权后，用 `GET /api/v1/skills` 查看可用技能、超时和输入输出 Schema。展开 `POST /api/v1/skills/{name}`，在 name 填技能名，请求体直接放参数。此路径不要求模型、session_id 或幂等键，不修改聊天回执。响应包含 skill 和 result，需检查 result.status。
 
@@ -202,6 +242,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 | --- | --- | --- |
 | budget_estimate | 上例中 budget 的内部对象 | 各项费用、余额和住宿超标额，缺项时列出 missing |
 | trip_compare | 同一行程的至少两个酒店报价，其他字段与估算相同 | 按总价排序，列出并列最低价酒店 cheapest、最高最低差价 price_spread、同时满足两项标准的 within_both_limits |
+| itinerary_plan | 上文 itinerary 内的字段，加上 start_date 和 days | 每项活动的日期、起止时间及前序通勤，或待补信息和冲突原因 |
 | weather_query | 城市 city，可选省州 region | 当地当前天气和从当地当天起连续五天的预报，包括时区、时间和来源 |
 
 例如，name 填 `trip_compare`，提交以下内容。
@@ -227,7 +268,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 配置下文的模型后，`POST /api/v1/ask` 接受单条只读问题，例如 `{"message":"浙江杭州这五天天气如何？"}`。此入口会向模型服务发送本轮问题，每次请求都可能产生费用。服务先筛选授权工具，再通过 AgentScope Toolkit 生成可见工具列表。模型只负责提出一次调用，应用核对参数后执行工具并直接返回结构化结果。模型没有选择工具或提出多个调用时返回 422。未配置模型时返回 503，可改用上面的直接调用。
 
-这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可用三个技能。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
+这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可直接调用四个技能。/ask 仅开放天气、预算与比价。排程约束必须由结构化输入或已支持的文本句式提供。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
 
 ## 可选的 AgentScope 文本提取
 
