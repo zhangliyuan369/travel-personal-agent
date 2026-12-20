@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from time import perf_counter
 from typing import Literal, Self
 from uuid import uuid4
@@ -15,6 +16,7 @@ from .extraction import Extractor, UnsupportedInput
 from .intents import Intent, Patch, Trip, extract_patch, merge
 from .itinerary_text import split_schedule
 from .memory import HotelChoice, HotelRequest, recommend, resolve_choice, split_request
+from .policy import PolicyService, topics
 from .preferences import Preferences
 from .registry import Registry, SkillFailure
 from .runs import Journal, RequestRef, Snapshot
@@ -54,6 +56,7 @@ class Step(StrictModel):
 
 
 class Plan(Snapshot):
+    policy_scope: str | None = None
     hotel_choice: HotelChoice | None = None
     status: Status
     trip: Trip
@@ -181,6 +184,19 @@ def _prepare(
             return Step(skill=skill, status="WAITING_INPUT", missing=gaps)
         return _cached_weather(old, trip, now, requested=requested)
 
+    if skill == "policy_query":
+        missing = [
+            key
+            for key, value in (
+                ("city", trip.city),
+                ("departure", trip.start_date),
+                ("policy_question", trip.policy_question),
+            )
+            if not value
+        ]
+        if missing:
+            return Step(skill=skill, status="WAITING_INPUT", missing=missing)
+        return None
     if skill == "itinerary_plan":
         missing = [
             name
@@ -239,6 +255,7 @@ def _summarize(tasks: list[Step]) -> tuple[Status, list[str], str]:
             **REQUIRED,
             "city": "目的城市",
             "days": "出行天数",
+            "policy_question": "想查询的具体差旅政策",
             "activities": "活动、地点、第几天及时间窗",
             "departure": "具体出发日期",
             "region": "目的地所在省或州",
@@ -274,18 +291,27 @@ class Planner:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         *,
         preferences: Preferences,
+        policies: PolicyService,
     ):
         self.store = store
         self.preferences = preferences
+        self.policies = policies
         self.registry = registry
         self.tracing = registry.tracing
         self.extractor = extractor
         self.clock = clock
         self.locks = [asyncio.Lock() for _ in range(64)]
 
+    def _authorize_history(self, plan: Plan, owner: str, allowed: frozenset[str]):
+        authorize(plan.intents, allowed)
+        if "policy_query" in plan.intents and (
+            not plan.policy_scope or plan.policy_scope != self.policies.binding(owner)
+        ):
+            raise Forbidden()
+
     def latest(self, owner, run_id, allowed) -> Plan:
         plan = self.store.latest(owner, run_id)
-        authorize(plan.intents, allowed)
+        self._authorize_history(plan, owner, allowed)
         return plan
 
     async def run(
@@ -294,7 +320,7 @@ class Planner:
         async with self.locks[hash((owner, key)) % len(self.locks)]:
             cached, old = await asyncio.to_thread(self.store.read, owner, key, turn)
             if cached:
-                authorize(cached.intents, allowed)
+                self._authorize_history(cached, owner, allowed)
                 metadata(
                     root,
                     route="replay",
@@ -304,7 +330,7 @@ class Planner:
                 )
                 return cached
             if old:
-                authorize(old.intents, allowed)
+                self._authorize_history(old, owner, allowed)
             now = self.clock()
             regions = set()
             for task in old.tasks if old else []:
@@ -354,7 +380,14 @@ class Planner:
                     edit is not None or patch.itinerary is not None
                 ) and "itinerary_plan" not in intents:
                     intents.append("itinerary_plan")
-                if (patch.budget or (request and request.mode != "off")) and not {
+                if patch.policy_question and "policy_query" not in intents:
+                    intents.append("policy_query")
+                requires_cost = patch.budget and (
+                    "policy_query" not in intents
+                    or patch.budget.limit is not None
+                    or patch.budget.other_total is not None
+                )
+                if (requires_cost or (request and request.mode != "off")) and not {
                     "budget_estimate",
                     "trip_compare",
                 }.intersection(intents):
@@ -364,6 +397,7 @@ class Planner:
                 authorize(intents, allowed)
                 metadata(root, route=route, intent_count=len(intents))
 
+            binding = self.policies.binding(owner) if "policy_query" in intents else None
             choice = None
             if request or (old and old.hotel_choice):
                 with self.tracing.span("plan.memory") as span:
@@ -386,22 +420,67 @@ class Planner:
 
             # Only requested and authorized nodes may enter the graph. A
             # standalone comparison can still calculate its own costs.
+            lodging_policy = "policy_query" in intents and "lodging" in topics(
+                trip.policy_question or ""
+            )
             graph = {}
             for name in intents:
                 dependency = self.registry.lookup(name, allowed).dependency
-                graph[name] = (dependency,) if dependency in intents else ()
+                if dependency in intents:
+                    graph[name] = (dependency,)
+                elif lodging_policy and name in {"budget_estimate", "trip_compare"}:
+                    graph[name] = ("policy_query",)
+                else:
+                    graph[name] = ()
 
             started = perf_counter()
 
             async def run_node(skill: Intent, inputs: list[Step]) -> Step:
                 parent = inputs[0] if inputs else None
+                current = trip
+                previous = old
+                if skill in {"budget_estimate", "trip_compare"}:
+                    # Never cache a derived cap as a user instruction. A policy lookup
+                    # is re-evaluated on each new turn, even when the price is unchanged.
+                    if lodging_policy or (
+                        old and old.trip.policy_question != trip.policy_question
+                    ):
+                        previous = None
+                    if parent and parent.skill == "policy_query":
+                        raw = (parent.result or {}).get("nightly_cap")
+                        cap = (
+                            Decimal(raw)
+                            if raw is not None and parent.status == "SUCCEEDED"
+                            else None
+                        )
+                        if cap is not None and trip.budget.nightly_cap is not None:
+                            cap = min(trip.budget.nightly_cap, cap)
+                        budget = trip.budget.model_copy(update={"nightly_cap": cap})
+                        current = trip.model_copy(update={"budget": budget})
                 return await self._execute(
-                    skill, trip, old, now, allowed, parent, started, skill in patch.intents
+                    skill,
+                    current,
+                    previous,
+                    now,
+                    allowed,
+                    parent,
+                    started,
+                    skill in patch.intents,
+                    owner,
                 )
 
             tasks = await execute_dag(graph, run_node)
             execution_ms = round(1000 * (perf_counter() - started), 3)
             status, missing, answer = _summarize(tasks)
+            if lodging_policy and trip.budget.nightly_cap is not None:
+                evidence = next(t for t in tasks if t.skill == "policy_query")
+                limit = (evidence.result or {}).get("nightly_cap")
+                if limit is not None and Decimal(limit) != trip.budget.nightly_cap:
+                    answer += (
+                        "\n用户标准与政策上限不同，费用核算按更低的每晚 "
+                        + str(min(Decimal(limit), trip.budget.nightly_cap))
+                        + " 元执行。"
+                    )
             if choice:
                 cost = next(
                     (
@@ -424,6 +503,7 @@ class Planner:
                     status = "WAITING_INPUT"
             plan = Plan(
                 hotel_choice=choice,
+                policy_scope=binding,
                 run_id=turn.run_id or uuid4(),
                 session_id=turn.session_id,
                 version=(turn.expected_version or 0) + 1,
@@ -435,8 +515,10 @@ class Planner:
                 missing=missing,
                 answer=answer,
             )
+            self._authorize_history(plan, owner, allowed)
             with self.tracing.span("plan.commit"):
                 receipt = await asyncio.to_thread(self.store.commit, owner, key, turn, plan)
+            self._authorize_history(receipt, owner, allowed)
             metadata(
                 root,
                 outcome=receipt.status,
@@ -459,10 +541,13 @@ class Planner:
         parent: Step | None,
         started: float,
         requested: bool,
+        owner: str,
     ) -> Step:
         with self.tracing.span("plan.task") as span:
             begin = perf_counter()
-            step = _prepare(skill, trip, old, now, parent, requested)
+            # A policy miss still permits arithmetic, but never a compliance claim.
+            upstream = parent if parent and parent.skill != "policy_query" else None
+            step = _prepare(skill, trip, old, now, upstream, requested)
             if step is not None:
                 step.attempts = 0
             elif skill == "weather_query":
@@ -470,6 +555,14 @@ class Planner:
             else:
                 try:
                     data = trip.budget.model_dump()
+                    if skill == "policy_query":
+                        data = {
+                            "city": trip.city,
+                            "as_of": trip.start_date,
+                            "question": trip.policy_question,
+                            "hotels": trip.budget.hotels or [],
+                            "nights": trip.budget.nights,
+                        }
                     if skill == "itinerary_plan":
                         data = dict(
                             trip.itinerary.model_dump(),
@@ -480,7 +573,8 @@ class Planner:
                         skill,
                         data,
                         allowed,
-                        upstream=parent.result if parent else None,
+                        upstream=upstream.result if upstream else None,
+                        owner=owner,
                     )
                     step = Step(
                         skill=skill,

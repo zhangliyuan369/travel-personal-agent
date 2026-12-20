@@ -19,7 +19,9 @@ from .runtime import ModelUnavailable
 from .telemetry import Telemetry
 from .weather import WeatherQuery
 
-Intent = Literal["weather_query", "budget_estimate", "trip_compare", "itinerary_plan"]
+Intent = Literal[
+    "weather_query", "budget_estimate", "trip_compare", "itinerary_plan", "policy_query"
+]
 DATE = r"(?:今天|明天|后天|下周[一二三四五六日天]?|[0-9]{4}-[0-9]{2}-[0-9]{2})"
 CITY = r"[一-龥]{2,12}"
 COUNT = r"(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十])"
@@ -27,6 +29,7 @@ CHINESE = dict(zip("一二三四五六七八九十", range(1, 11), strict=True),
 
 
 class Slots(StrictModel):
+    policy_question: str | None = Field(default=None, min_length=1, max_length=300)
     itinerary: Schedule | None = None
     origin: Label | None = None
     city: Label | None = None
@@ -44,7 +47,7 @@ class Slots(StrictModel):
 
 
 class Patch(Slots):
-    intents: list[Intent] = Field(default_factory=list, max_length=4)
+    intents: list[Intent] = Field(default_factory=list, max_length=5)
     departure: str | None = Field(default=None, pattern=f"^{DATE}$")
 
 
@@ -135,11 +138,41 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             raise UnsupportedInput()
         target[key] = value
 
-    for part in re.split(r"[,，。;；、]", message.rstrip("。？?")):
+    for part in re.split(r"[,，。;；、？?]", message):
         clause = part.strip()
         if not clause or clause == "其他不变":
             continue
-        if clause.removesuffix("省") in regions:
+        if match := re.fullmatch(
+            rf"(?:去|到)?({CITY}?)出差住(.{{1,30}}?)每晚([0-9]+(?:\.[0-9]{{1,2}})?)元?"
+            r"((?:能否|能|可以|是否可以)报销吗?)?",
+            clause,
+        ):
+            put(fields, "city", match[1])
+            quotes.append({"name": match[2], "nightly": match[3]})
+            if match[4]:
+                put(fields, "policy_question", "酒店住宿能报销吗")
+                intents.append("policy_query")
+        elif (
+            clause in ("如果超标", "有没有其他合适的酒店", "有没有其他合适的酒店呢")
+            and "policy_query" in intents
+        ):
+            continue
+        elif re.fullmatch(
+            r"(?:按照|按)?(?:公司)?(?:差旅政策)?(?:能否|能|可以|可不可以|是否可以)报销吗?",
+            clause,
+        ):
+            put(fields, "policy_question", "酒店住宿能报销吗" if quotes else clause)
+            intents.append("policy_query")
+        elif re.search(
+            r"政策|报销|住宿限额|住宿标准是多少|餐补|伙食补助|高铁.*座|机票.*舱|发票|特批|打车.*凭证",
+            clause,
+        ):
+            if match := re.fullmatch(rf"(?:去|到)?({CITY}?)出差(.+)", clause):
+                put(fields, "city", match[1])
+                clause = match[2]
+            put(fields, "policy_question", clause)
+            intents.append("policy_query")
+        elif clause.removesuffix("省") in regions:
             put(fields, "region", clause.removesuffix("省"))
         elif match := re.fullmatch(
             rf"({DATE})?(?:从({CITY})(?:出发)?)?(?:去|到|改去|改成去)({CITY}?)(?:出差|旅游)?(?:({COUNT})天)?",
@@ -253,6 +286,8 @@ async def extract_patch(
         raise
     except Exception as exc:
         raise ModelUnavailable() from exc
+    if patch.policy_question is not None or "policy_query" in patch.intents:
+        raise UnsupportedInput()
     if patch.itinerary is not None or "itinerary_plan" in patch.intents:
         raise UnsupportedInput()
     for word in (

@@ -1,8 +1,8 @@
 # travel-personal-agent
 
-**V2 · 0.8.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.9.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
-已接入 S03 天气查询、S07 行程排程、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
+已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
 ## 在本机启动
 
@@ -28,6 +28,69 @@ export TRAVEL_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe())
 echo "$TRAVEL_TOKEN"
 python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 ```
+
+## 差旅政策问答与住宿核算
+
+运行 `python examples/policy.py` 即可用临时数据库体验[四轮对话](examples/policy.py)，不需要外部账号。示例中的公司政策、职级和酒店价格均为虚构。
+
+| 用户输入 | 可核对的结果 |
+| --- | --- |
+| 杭州出差住亚朵每晚480元，按照公司差旅政策能报销吗？如果超标，有没有其他合适的酒店？ | 追问出发日期，避免取错版本 |
+| 2026-12-21，住两晚 | 引用 H01 的 2026-B 版和超标条款 A02。上限每晚 400 元，两晚超标 160 元，提示特批要求 |
+| 补充总预算 3000 元、非住宿费用 1500 元、全季每晚 380 元并要求比较 | 亚朵总价 2460 元、全季 2260 元。两者都在总预算内，只有全季符合住宿标准 |
+| 改去青岛并重新提供两家报价和非住宿费用 | 无适用的当地住宿条款。仍计算总费用，停止判断超标与推荐，整轮为 PARTIAL |
+
+在已启动的服务上，用 Bearer token 调用 `POST /api/v1/skills/policy_query` 可单独验证第二轮。响应中的 `result.citations` 包含文件名、标题、条款号、版本、有效期和原文。
+
+```json
+{
+  "city":"杭州", "as_of":"2026-12-21", "question":"酒店住宿能报销吗",
+  "hotels":[{"name":"亚朵","nightly":480}], "nights":2
+}
+```
+
+多轮调用走 `POST /api/v1/plans`，沿用下文的请求键和版本规则。也可以提交结构化输入。这里把出发日作为入住第一天。
+
+```json
+{
+  "session_id":"S1",
+  "updates":{
+    "city":"杭州", "departure":"2026-12-21", "policy_question":"酒店住宿能报销吗",
+    "budget":{"nights":2,"hotels":[{"name":"亚朵","nightly":480}]}
+  }
+}
+```
+
+### 可选的 BGE 混合检索
+
+默认使用本地 BM25。需要对照向量检索时，在已激活的虚拟环境中运行以下命令。[下载脚本](examples/download_bge.py) 从 Hugging Face 下载固定版本的 BGE-M3 和 bge-reranker-v2-m3 量化 ONNX 文件及分词器，共约 1.17 GB，按 SHA-256 校验。仓库不包含模型权重。
+
+```bash
+python -m pip install -e ".[dev,rag]"
+python examples/download_bge.py models
+python evals/policy_cases.py --models models
+```
+
+PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / Linux 设置 `export TRAVEL_BGE_DIR="$PWD/models"`。再次运行示例或重启服务，查看 `mode`、`searches` 和 `degraded`。显式配置的文件缺失会导致启动失败。推理异常时在相同的授权范围内退回 BM25，并标记降级。要运行真实模型测试，请另将 `TRAVEL_TEST_BGE_DIR` 指向同一目录。
+
+### 证据与权限
+
+- [示例语料](backend/src/travel/policies) 共 5 份 Markdown、11 条条款。每份首行为 JSON 元数据，城市 `*` 表示通用条款，有效期含首尾日。每段以 `## 条款号 主题` 开头，正文最多 400 字。支持住宿、超标特批、住宿票据、铁路、餐补、市内用车、航班和报销时限八类主题。
+- 本机启动默认使用示例公司的普通员工身份。自有语料可通过 `create_app` 的 `policies` 参数传入 `PolicyService(root=Path("company_policies"), scopes={"alice": Scope(tenant="acme", grade="staff", documents={"travel"})})`。这两个类分别来自 `travel.policy` 和 `travel.retrieval`。授权映射由服务端维护，键为认证后的用户标识。自有语料未授权时禁止查询。更换文件后重启服务。
+- 检索前按租户、文档权限、职级、城市与日期过滤。中文 BM25 使用相邻双字切分。混合模式将 BM25 和向量各自的前 6 条用 RRF 融合（常数 60），对前 6 条重排，保留 4 条。按缺失主题最多补检一次。当前数据量适合本地内存检索，无需向量数据库。
+- 规则识别问题主题，直接引用条款并用 Decimal 核算金额。住宿条款应明确写出“住宿费上限为每人每晚 400 元”这类唯一金额。证据缺失、同主题适用条款重叠、住宿跨越版本边界时停止给出报销结论。系统不执行审批。对任意格式的企业制度仍需人工整理和验证。
+- 住宿政策查询先于相关核算与比价。用户自定的上限更严时取较低值。政策金额不会写回用户输入，每次新请求重新查询。同键重放保留历史回执，读取时重新核对用户权限与政策范围。
+
+### 检索对照结果
+
+[30 条固定开发用例](evals/policy_cases.py)中有 22 道可回答问题，共标注 25 个目标条款，其余 8 道预期拒答。首轮按条款号与版本计分，补检后比较完整证据集合。
+
+| 方法 | 首条命中的问题数 | 首轮 Recall@4 | 最多补检一次后证据集合完全匹配 | 正确拒答 |
+| --- | --- | --- | --- | --- |
+| BM25 | 17/22 | 21/25（84%） | 22/22 | 8/8 |
+| BM25 + BGE-M3 + RRF + 重排 | 20/22 | 25/25（100%） | 22/22 | 8/8 |
+
+这组开发样本中，混合检索提高了首轮召回，补检后的最终证据覆盖相同。数据量较小，且问题主题由规则识别。这些数字只衡量示例语料上的检索和证据选择，不能推算线上准确率或完整任务 Pass@1。
 
 ## 行程排程与冲突检查
 
@@ -168,7 +231,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 | SUCCEEDED | 所有请求均已执行，仍需查看预算和住宿超标额 |
 
 - `GET /api/v1/plans/{run_id}` 获取最新版本。同键同内容重发返回原回执，旧版本修改或同键不同内容返回 409。预算聊天与多意图请求的键空间相互独立。
-- updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget、itinerary。新意图追加到原任务，空值不清除历史字段。支持 weather_query、trip_compare、budget_estimate、itinerary_plan。变更酒店名单请在 updates 中提供完整 hotel_names。
+- updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget、itinerary、policy_question。新意图追加到原任务，空值不清除历史字段。支持 weather_query、trip_compare、budget_estimate、itinerary_plan、policy_query。变更酒店名单请在 updates 中提供完整 hotel_names。
 - 日期支持今天、明天、后天、下周一至下周日以及 YYYY-MM-DD，按北京时间在该轮解析后固定。天气以目的地当地日历日匹配。指定日期未指定天数时只取当天，未指定日期时展示当前情况和五日预报。地点、出发日期和天数均未变化时，天气结果可在同一北京时间自然日内复用 30 分钟。
 - 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在 SQLite 写事务中等待外部服务。尚未接入自动订票、实时酒店询价或地图服务。
 
@@ -220,7 +283,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 - HTTP 200 表示本轮处理结束。缺少数据时返回 WAITING_INPUT 和缺失字段，补充时带上 run_id 与最新 expected_version。SUCCEEDED 表示核算完成，即使所有选项都超预算也会返回差额。
 - 提交新一轮时换请求键。相同用户、相同键与内容返回当时的回执。请求键冲突或版本过期返回 409。修改同一预算任务生成下一版回执。更新中省略的字段保留，显式 null 清空该字段，更新 hotels 会整组替换。改变住宿晚数不会自动推算其他费用。
 - 金额最多两位小数，建议用字符串提交，返回值以十进制字符串表示。缺失 nightly_cap 时超标额为 null。非住宿费用为零需要显式填 0。
-- 当前同步返回核算结果。原设计中的异步队列、SSE 和政策检索尚未接入。酒店偏好请使用 /api/v1/plans。
+- 当前同步返回核算结果。原设计中的异步队列与 SSE 尚未接入。酒店偏好请使用 /api/v1/plans。
 
 等价的结构化请求如下。
 
@@ -234,7 +297,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 }
 ```
 
-## 直接调用四个只读技能
+## 直接调用五个只读技能
 
 在接口页面完成授权后，用 `GET /api/v1/skills` 查看可用技能、超时和输入输出 Schema。展开 `POST /api/v1/skills/{name}`，在 name 填技能名，请求体直接放参数。此路径不要求模型、session_id 或幂等键，不修改聊天回执。响应包含 skill 和 result，需检查 result.status。
 
@@ -243,6 +306,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 | budget_estimate | 上例中 budget 的内部对象 | 各项费用、余额和住宿超标额，缺项时列出 missing |
 | trip_compare | 同一行程的至少两个酒店报价，其他字段与估算相同 | 按总价排序，列出并列最低价酒店 cheapest、最高最低差价 price_spread、同时满足两项标准的 within_both_limits |
 | itinerary_plan | 上文 itinerary 内的字段，加上 start_date 和 days | 每项活动的日期、起止时间及前序通勤，或待补信息和冲突原因 |
+| policy_query | 城市 city、日期 as_of、问题 question，可选 hotels 和 nights | 适用条款、版本、住宿标准与超标额，或无法判断的原因 |
 | weather_query | 城市 city，可选省州 region | 当地当前天气和从当地当天起连续五天的预报，包括时区、时间和来源 |
 
 例如，name 填 `trip_compare`，提交以下内容。
@@ -268,7 +332,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 配置下文的模型后，`POST /api/v1/ask` 接受单条只读问题，例如 `{"message":"浙江杭州这五天天气如何？"}`。此入口会向模型服务发送本轮问题，每次请求都可能产生费用。服务先筛选授权工具，再通过 AgentScope Toolkit 生成可见工具列表。模型只负责提出一次调用，应用核对参数后执行工具并直接返回结构化结果。模型没有选择工具或提出多个调用时返回 422。未配置模型时返回 503，可改用上面的直接调用。
 
-这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可直接调用四个技能。/ask 仅开放天气、预算与比价。排程约束必须由结构化输入或已支持的文本句式提供。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
+这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可直接调用五个技能。/ask 仅开放天气、预算与比价。排程约束必须由结构化输入或已支持的文本句式提供。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
 
 ## 可选的 AgentScope 文本提取
 

@@ -32,6 +32,7 @@ class Skill:
     timeout: float = 2
     # Optional server-side input when both skills occur in the same plan.
     dependency: str | None = None
+    needs_owner: bool = False
 
 
 class Registry:
@@ -61,6 +62,7 @@ class Registry:
         allowed: frozenset[str],
         *,
         upstream: dict | None = None,
+        owner: str | None = None,
     ) -> StrictModel:
         skill = self.lookup(name, allowed)
         with self.tracing.span(f"skill.{skill.name}", "tool") as span:
@@ -70,7 +72,11 @@ class Registry:
                 except ValidationError as exc:
                     raise SkillFailure(422, "invalid_arguments", "请检查技能输入字段") from exc
                 async with asyncio.timeout(skill.timeout):
-                    if upstream is None:
+                    if skill.needs_owner:
+                        if not owner:
+                            raise SkillFailure(403, "forbidden", "缺少服务端身份")
+                        result = await skill.handler(args, owner, self.tracing)
+                    elif upstream is None:
                         result = await skill.handler(args)
                     else:
                         if not skill.dependency:

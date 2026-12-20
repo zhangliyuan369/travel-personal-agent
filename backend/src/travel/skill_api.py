@@ -52,7 +52,7 @@ def skill_router(registry: Registry, authenticate, policy, extractor) -> APIRout
     @router.post("/skills/{name}")
     async def call(name: str, arguments: dict, owner: Owner, response: Response):
         async def invoke():
-            result = await registry.invoke(name, arguments, policy(owner))
+            result = await registry.invoke(name, arguments, policy(owner), owner=owner)
             return {"skill": name, "result": result.model_dump(mode="json")}
 
         return await execute(response, "direct", invoke)

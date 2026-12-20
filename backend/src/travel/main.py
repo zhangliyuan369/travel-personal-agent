@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .plan_api import plan_router
 from .planning import Plan, Planner
+from .policy import PolicyService
 from .preferences import Preferences, preference_router
 from .runs import Conflict, Journal, NotFound, Receipt, RunStore, Turn
 from .runtime import BudgetRuntime, ModelUnavailable
@@ -32,6 +33,7 @@ def create_app(
     telemetry: Telemetry | None = None,
     *,
     preferences: Preferences | None = None,
+    policies: PolicyService | None = None,
     grants: dict[str, frozenset[str]] | None = None,
     weather_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
@@ -44,16 +46,16 @@ def create_app(
     runtime = BudgetRuntime(store, extractor, tracing)
 
     weather_client = httpx.AsyncClient(timeout=5, transport=weather_transport)
-    registry = build_registry(tracing, OpenMeteo(weather_client))
+    policies = policies or PolicyService()
+    registry = build_registry(tracing, OpenMeteo(weather_client), policies)
 
     plan_store = Journal(path, "plan_turns", Plan)
     profiles = preferences or Preferences(path)
-    planner = Planner(plan_store, registry, extractor, preferences=profiles)
+    planner = Planner(plan_store, registry, extractor, preferences=profiles, policies=policies)
 
     def permissions(owner: str) -> frozenset[str]:
-        if grants is None:
-            return DEFAULT_ACCESS
-        return frozenset(grants.get(owner, ()))
+        allowed = DEFAULT_ACCESS if grants is None else frozenset(grants.get(owner, ()))
+        return allowed if policies.scope(owner) else allowed - {"policy_query"}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -71,7 +73,7 @@ def create_app(
                 await weather_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
-    app = FastAPI(title="差旅助手", version="0.8.0", lifespan=lifespan)
+    app = FastAPI(title="差旅助手", version="0.9.0", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
 
     def authenticate(
@@ -155,11 +157,17 @@ def from_env() -> FastAPI:
             model, os.environ["TRAVEL_MODEL_KEY"], os.environ.get("TRAVEL_MODEL_URL")
         )
     path = Path(os.environ.get("TRAVEL_DB", "var/travel.sqlite3"))
+    models = None
+    if model_dir := os.getenv("TRAVEL_BGE_DIR"):
+        from .bge import BGE
+
+        models = BGE(Path(model_dir))
     return create_app(
         path,
         {token: "local"},
         extractor,
         tracing_from_env(),
+        policies=PolicyService(models=models),
         preferences=Preferences(
             path, os.getenv("TRAVEL_POSTGRES_DSN"), os.getenv("TRAVEL_REDIS_URL")
         ),

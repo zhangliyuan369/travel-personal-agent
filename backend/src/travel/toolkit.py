@@ -63,7 +63,7 @@ other_total 只接受明确的全程非住宿合计。酒店按每晚房价填�
 async def ask_one(model, registry: Registry, allowed: frozenset[str], message: str) -> dict:
     """Use the model for one selection only. Return verified tool data without prose rewriting."""
     # Schedule constraints must come from explicit fields or the verified grammar.
-    allowed = allowed - {"itinerary_plan"}
+    allowed = allowed - {"itinerary_plan", "policy_query"}
     toolkit = as_toolkit(registry, allowed)
     schemas = await toolkit.get_tool_schemas()
     if not schemas:

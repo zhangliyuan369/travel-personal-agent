@@ -44,7 +44,7 @@ def plan_router(planner: Planner, authenticate, policy) -> APIRouter:
         except UnsupportedInput:
             raise HTTPException(
                 422,
-                "请核对出行信息并明确查询天气、核算预算、比较酒店或安排行程，也可提交 updates",
+                "请核对出行信息并明确查询天气、核算预算、比较酒店、查询政策或安排行程，也可提交 updates",
                 headers=headers,
             ) from None
         except NotFound:

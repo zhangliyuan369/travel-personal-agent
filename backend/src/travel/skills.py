@@ -4,6 +4,7 @@ import asyncio
 
 from .budget import Assessment, Budget, Comparison, Ranking, assess, compare, rank
 from .itinerary import ItineraryInput, ItineraryResult, solve
+from .policy import PolicyQuery, PolicyResult, PolicyService
 from .registry import Registry, Skill
 from .telemetry import Telemetry
 from .weather import Forecast, OpenMeteo, WeatherQuery
@@ -22,11 +23,11 @@ async def _schedule(args: ItineraryInput) -> ItineraryResult:
 
 
 DEFAULT_ACCESS = frozenset(
-    {"budget_estimate", "trip_compare", "weather_query", "itinerary_plan"}
+    {"budget_estimate", "trip_compare", "weather_query", "itinerary_plan", "policy_query"}
 )
 
 
-def build_registry(tracing: Telemetry, weather: OpenMeteo) -> Registry:
+def build_registry(tracing: Telemetry, weather: OpenMeteo, policies: PolicyService) -> Registry:
     registry = Registry(tracing)
     registry.register(
         Skill(
@@ -65,6 +66,17 @@ def build_registry(tracing: Telemetry, weather: OpenMeteo) -> Registry:
             ItineraryResult,
             _schedule,
             timeout=3,
+        )
+    )
+    registry.register(
+        Skill(
+            "policy_query",
+            "按出行城市、日期和员工身份查询差旅政策并引用适用条款。",
+            PolicyQuery,
+            PolicyResult,
+            policies.invoke,
+            timeout=15,
+            needs_owner=True,
         )
     )
     return registry

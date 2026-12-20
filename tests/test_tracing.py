@@ -256,3 +256,38 @@ def test_hotel_choice_trace_contains_source_only(collector):
     assert any(
         a.key.endswith(".source") and a.value.string_value == "saved" for a in memory.attributes
     )
+
+
+def test_policy_metadata_omits_question_evidence_and_identity(collector):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    _, calls = collector
+    with TestClient(from_env()) as client:
+        r = client.post(
+            "/api/v1/skills/policy_query",
+            headers={"Authorization": "Bearer private-token"},
+            json={
+                "city": "杭州",
+                "as_of": "2026-12-21",
+                "question": "酒店住宿政策 confidential-question",
+            },
+        )
+        assert r.json()["result"]["nightly_cap"] == "400"
+    spans = []
+    for _, _, body in calls:
+        for secret in ["confidential-question", "杭州", "private-token", "住宿费上限", "hz.md"]:
+            assert secret.encode() not in body
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans:
+            for scope in resource.scope_spans:
+                spans.extend(scope.spans)
+    retrieval = next(s for s in spans if s.name == "policy.retrieve")
+    assert (
+        retrieval.parent_span_id
+        == next(s for s in spans if s.name == "skill.policy_query").span_id
+    )
+    assert any(
+        a.key.endswith(".citations") and a.value.string_value == "1"
+        for a in retrieval.attributes
+    )
