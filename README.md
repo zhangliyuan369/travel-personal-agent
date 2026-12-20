@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.4.0 · 预算、方案比较与天气 API**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.5.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S09 费用估算和 S10 酒店方案比较。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -28,6 +28,61 @@ export TRAVEL_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe())
 echo "$TRAVEL_TOKEN"
 python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 ```
+
+## 三轮跑通天气、酒店比较与预算核算
+
+启动上面的本地服务后，另开终端，在项目根目录使用同一虚拟环境和同一 TRAVEL_TOKEN。运行 [examples/plan.py](examples/plan.py)，Windows PowerShell 用 `.\.venv\Scripts\python.exe examples/plan.py`，macOS / Linux 用 `.venv/bin/python examples/plan.py`。脚本请求真实 Open-Meteo 服务，使用示例报价，无需模型密钥。也可以在 [接口页面](http://127.0.0.1:8000/docs) 手动提交以下请求。
+
+**第一轮**　在 Authorize 中填写服务令牌，选择 `POST /api/v1/plans`。每次新建任务使用全新的 Idempotency-Key，例如随机 UUID。
+
+```json
+{
+  "session_id":"S001",
+  "message":"明天从北京去杭州出差三天，预算3000元，帮我查一下天气，比较亚朵和全季的住宿费用，再看看预算够不够。"
+}
+```
+
+返回 intents、共享信息 trip、每项任务 tasks、待补字段 missing 以及汇总 answer。酒店晚数必须单独确认。同名地点不明确时，补充省州后再查预报。
+
+**第二轮**　换一个新的 Idempotency-Key，填入真实 run_id 和刚返回的 version。
+
+```json
+{
+  "session_id":"S001",
+  "run_id":"4b5697d0-e1fe-4910-99b0-d3ec8a6a236d",
+  "expected_version":1,
+  "message":"省份浙江，住2晚，非住宿费用合计1500元，亚朵每晚480元"
+}
+```
+
+此时亚朵总价为 2460 元，仍需全季报价才能比较。天气服务异常不阻止费用核算。
+
+**第三轮**　沿用同一 run_id 和 session_id，expected_version 改成 2，换新请求键，message 填“全季每晚380元，住宿标准每晚400元”。也可用下列 updates 替代 message，两者选一。
+
+```json
+{
+  "session_id":"S001",
+  "run_id":"4b5697d0-e1fe-4910-99b0-d3ec8a6a236d",
+  "expected_version":2,
+  "updates":{"budget":{"hotels":[{"name":"全季","nightly":380}],"nightly_cap":400}}
+}
+```
+
+酒店按名称合并报价。全季合计 2260 元，比亚朵少 200 元。亚朵两晚合计超住宿标准 160 元。若用户只修改预算，仍使用已有报价。修改已明确的目的地会清除原省份、报价、住宿标准和非住宿费用，等待新数据。
+
+| 业务状态 | 处理方式 |
+| --- | --- |
+| WAITING_INPUT | 查看 missing 和各任务状态，补齐本轮缺项 |
+| PARTIAL | 部分任务失败或预报范围不完全覆盖行程，查看 tasks |
+| FAILED | 全部任务失败，处理上游故障后用新请求键重试同一任务 |
+| SUCCEEDED | 所有请求均已执行，仍需查看预算和住宿超标额 |
+
+- `GET /api/v1/plans/{run_id}` 获取最新版本。同键同内容重发返回原回执，旧版本修改或同键不同内容返回 409。预算聊天与多意图请求的键空间相互独立。
+- updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget。新意图追加到原任务，空值不清除历史字段。仅开放 weather_query、trip_compare、budget_estimate。变更酒店名单请在 updates 中提供完整 hotel_names。
+- 日期支持今天、明天、后天、下周一至下周日以及 YYYY-MM-DD，按北京时间在该轮解析后固定。天气以目的地当地日历日匹配。指定日期未指定天数时只取当天，未指定日期时展示当前情况和五日预报。地点、出发日期和天数均未变化时，天气结果可在同一北京时间自然日内复用 30 分钟。
+- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。每次按任务列表顺序执行就绪技能，不在 SQLite 写事务中等待外部服务。尚未接入并行 DAG、自动订票、实时酒店询价或行程排程。
+
+## 原有预算对话
 
 打开 [接口页面](http://127.0.0.1:8000/docs)。在 Authorize 中粘贴上一步生成的本机令牌，不加 Bearer 前缀。展开 `POST /api/v1/chat`，点击 Try it out，在 Idempotency-Key 填 `R001`，请求体替换为以下内容。
 
@@ -104,7 +159,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 配置下文的模型后，`POST /api/v1/ask` 接受单条只读问题，例如 `{"message":"浙江杭州这五天天气如何？"}`。此入口会向模型服务发送本轮问题，每次请求都可能产生费用。服务先筛选授权工具，再通过 AgentScope Toolkit 生成可见工具列表。模型只负责提出一次调用，应用核对参数后执行工具并直接返回结构化结果。模型没有选择工具或提出多个调用时返回 422。未配置模型时返回 503，可改用上面的直接调用。
 
-这两个入口不读取历史记录。需要连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可用三个技能。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
+这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可用三个技能。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
 
 ## 可选的 AgentScope 文本提取
 
@@ -128,7 +183,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 1. 检查 `GET /healthz` 中的 tracing。true 只表示导出器配置完成，不能证明平台已接收数据。
 2. 提交上面的报价请求，复制响应头 X-Trace-Id，在 Langfuse 中按 ID 查找。每个被采样的请求独立追踪。同一预算的多次修改可按根节点 metadata.run_id 关联。追踪遵循 OpenTelemetry 采样设置，未采样的请求没有该响应头。
 3. 展开 travel.chat。首次文本请求经过 turn.preflight 和 budget.route。只有需要模型时才有 budget.extract 和子节点 budget.model。写入新版本时 turn.commit 下有 budget.assess。同键重放沿用原回执，不重复核算。
-4. 追踪包含执行耗时、路由、结果状态、服务端生成的任务 UUID、版本、计数、模型名及服务商返回的 Token 数。业务埋点不采集用户原文、报价、用户身份、会话标识、请求键或异常原文。追踪覆盖 chat 与只读技能执行。技能根节点 travel.skills 下记录 `skill.<名称>`，模型选工具时另有 skills.select。鉴权失败、进入处理器之前的校验失败和 GET 接口未埋点。
+4. 追踪包含执行耗时、路由、结果状态、服务端生成的任务 UUID、版本、计数、模型名及服务商返回的 Token 数。业务埋点不采集用户原文、报价、用户身份、会话标识、请求键或异常原文。追踪覆盖预算聊天、只读技能与多意图任务。travel.plan 下的 plan.extract、plan.task 与 plan.commit 分别记录提取、各项任务状态及版本提交。技能根节点 travel.skills 下记录 `skill.<名称>`，模型选工具时另有 skills.select。鉴权失败、进入处理器之前的校验失败和 GET 接口未埋点。
 
 未配置密钥或缺少追踪依赖时，服务记录警告并关闭追踪。异步导出失败或队列满时可能丢失追踪，不改变预算回执。不要将此追踪用作业务审计账本。
 
@@ -140,8 +195,8 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 ```bash
 python -m pytest -q
-python -m ruff check backend tests evals
-python -m ruff format --check backend tests evals
+python -m ruff check backend tests evals examples
+python -m ruff format --check backend tests evals examples
 ```
 
 如本机另有 [V1 仓库](https://github.com/zhangliyuan369/chailv-Personal-Agent/tree/2aa61c8f953bfb1f5d43bb3338174597917afd91)，可运行 `python evals/audit_v1.py ../chailv-Personal-Agent/tests/eval/cases.json`。脚本统计用例，并测试旧规则是否会接受“我不知道。”和多余的工具调用。negative_control_passed 是误通过的反例数，不能作为模型任务成功率。

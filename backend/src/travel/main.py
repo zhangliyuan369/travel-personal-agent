@@ -13,7 +13,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
-from .runs import Conflict, NotFound, Receipt, RunStore, Turn
+from .plan_api import plan_router
+from .planning import Plan, Planner
+from .runs import Conflict, Journal, NotFound, Receipt, RunStore, Turn
 from .runtime import BudgetRuntime, ModelUnavailable
 from .skill_api import skill_router
 from .skills import DEFAULT_ACCESS, build_registry
@@ -42,6 +44,9 @@ def create_app(
     weather_client = httpx.AsyncClient(timeout=5, transport=weather_transport)
     registry = build_registry(tracing, OpenMeteo(weather_client))
 
+    plan_store = Journal(path, "plan_turns", Plan)
+    planner = Planner(plan_store, registry, extractor)
+
     def permissions(owner: str) -> frozenset[str]:
         if grants is None:
             return DEFAULT_ACCESS
@@ -51,6 +56,7 @@ def create_app(
     async def lifespan(app: FastAPI):
         try:
             store.initialize()
+            plan_store.initialize()
             yield
         finally:
             try:
@@ -60,7 +66,7 @@ def create_app(
                 await weather_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
-    app = FastAPI(title="差旅助手", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="差旅助手", version="0.5.0", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
 
     def authenticate(
@@ -72,6 +78,8 @@ def create_app(
         return user
 
     app.include_router(skill_router(registry, authenticate, permissions, extractor))
+
+    app.include_router(plan_router(planner, authenticate, permissions))
 
     @app.get("/healthz")
     def health():

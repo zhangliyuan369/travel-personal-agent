@@ -8,11 +8,12 @@ from .telemetry import Telemetry
 
 
 class ModelTrace(MiddlewareBase):
-    def __init__(self, telemetry: Telemetry):
+    def __init__(self, telemetry: Telemetry, label: str):
+        self.label = label
         self.telemetry = telemetry
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
-        with self.telemetry.span("budget.model", "generation") as span:
+        with self.telemetry.span(f"{self.label}.model", "generation") as span:
             span.set_attribute("gen_ai.request.model", input_kwargs["current_model"].model)
             result = await next_handler()
             if result.usage is not None:
@@ -21,12 +22,14 @@ class ModelTrace(MiddlewareBase):
             return result
 
 
-def budget_agent(model: OpenAIChatModel, prompt: str, telemetry: Telemetry) -> Agent:
+def extraction_agent(
+    model: OpenAIChatModel, prompt: str, telemetry: Telemetry, label: str
+) -> Agent:
     return Agent(
-        name="BudgetAgent",
+        name=f"{label.title()}Agent",
         system_prompt=prompt,
         model=model,
-        middlewares=[ModelTrace(telemetry)],
+        middlewares=[ModelTrace(telemetry, label)],
         context_config=ContextConfig(compression_tool_enabled=False),
         injection_config=InjectionConfig(inject_runtime_state=False),
         # No free-form iterations. The only allowed step is the required schema response.

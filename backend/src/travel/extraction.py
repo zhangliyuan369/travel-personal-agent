@@ -43,24 +43,30 @@ class AgentScopeExtractor:
     async def close(self) -> None:
         await self.model.client.close()
 
-    async def extract(self, message: str, telemetry: Telemetry) -> Change:
+    async def structured(
+        self, message: str, telemetry: Telemetry, prompt: str, schema: type, label: str
+    ) -> dict:
         from agentscope.message import UserMsg
         from openai import APITimeoutError
 
-        from .agent import budget_agent
+        from .agent import extraction_agent
 
-        agent = budget_agent(self.model, PROMPT, telemetry)
+        agent = extraction_agent(self.model, prompt, telemetry, label)
         try:
             response = await agent.reply(
                 UserMsg(name="user", content=message),
-                structured_schema=Budget,
+                structured_schema=schema,
             )
         except APITimeoutError as exc:
             raise TimeoutError() from exc
         if response.structured_output is None:
-            raise ValueError("No structured budget output")
+            raise ValueError("No structured output")
+        return response.structured_output
+
+    async def extract(self, message: str, telemetry: Telemetry) -> Change:
+        response = await self.structured(message, telemetry, PROMPT, Budget, "budget")
         # A null from the model must never erase a value supplied on a previous turn.
-        fields = Budget.model_validate(response.structured_output).model_dump(exclude_none=True)
+        fields = Budget.model_validate(response).model_dump(exclude_none=True)
         if not fields:
             raise UnsupportedInput()
         change = Change.model_validate(fields)

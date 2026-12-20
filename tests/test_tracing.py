@@ -161,3 +161,30 @@ def test_skill_trace_has_no_arguments_or_output(collector):
     assert all(s.trace_id.hex() == response.headers["X-Trace-Id"] for s in spans)
     attrs = str([s.attributes for s in spans])
     assert "Private Lodge" not in attrs and "474.12" not in attrs and "234.56" not in attrs
+
+
+def test_plan_spans_exclude_quote_names_and_user_message(collector):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    _, calls = collector
+    with TestClient(from_env()) as client:
+        result = client.post(
+            "/api/v1/plans",
+            headers={"Authorization": "Bearer private-token", "Idempotency-Key": "secret-plan"},
+            json={
+                "session_id": "hidden-session",
+                "message": "预算3000元，比较甲方酒店和乙方酒店的住宿费用，再看看预算够不够",
+            },
+        )
+        assert result.status_code == 200, result.text
+    spans = []
+    for _, _, body in calls:
+        for value in ["secret-plan", "甲方酒店", "乙方酒店", "hidden-session"]:
+            assert value.encode() not in body
+        for resource in ExportTraceServiceRequest.FromString(body).resource_spans:
+            for scope in resource.scope_spans:
+                spans.extend(scope.spans)
+    assert len([s for s in spans if s.name == "plan.task"]) == 2
+    assert all(s.trace_id.hex() == result.headers["X-Trace-Id"] for s in spans)
