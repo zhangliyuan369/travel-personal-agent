@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from pydantic import Field, model_validator
 
 from .budget import Assessment, Budget, Change, Label, StrictModel, assess
+from .telemetry import Telemetry
 
 
 class Turn(StrictModel):
@@ -50,7 +51,8 @@ class NotFound(Exception):
 
 
 class RunStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, telemetry: Telemetry):
+        self.telemetry = telemetry
         self.path = path
 
     def initialize(self) -> None:
@@ -109,19 +111,21 @@ class RunStore:
             cached, _ = self._check(db, owner, key, turn)
             return cached
 
-    def submit(self, owner: str, key: str, turn: Turn, change: Change) -> Receipt:
+    def submit(self, owner: str, key: str, turn: Turn, change: Change) -> tuple[Receipt, bool]:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             cached, previous = self._check(db, owner, key, turn)
             if cached:
-                return cached
-            budget = previous.updated(change)
+                return cached, True
+            with self.telemetry.span("budget.assess", "tool"):
+                budget = previous.updated(change)
+                assessment = assess(budget)
             receipt = Receipt(
                 session_id=turn.session_id,
                 run_id=turn.run_id or uuid4(),
                 version=(turn.expected_version or 0) + 1,
                 budget=budget,
-                **assess(budget).model_dump(),
+                **assessment.model_dump(),
             )
             db.execute(
                 "INSERT INTO turns (owner, request_key, fingerprint, run_id, version, receipt) "
@@ -135,4 +139,4 @@ class RunStore:
                     receipt.model_dump_json(),
                 ),
             )
-            return receipt
+            return receipt, False

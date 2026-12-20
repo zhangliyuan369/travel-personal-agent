@@ -5,10 +5,11 @@ from decimal import Decimal
 from typing import Protocol
 
 from .budget import Budget, Change
+from .telemetry import Telemetry
 
 
 class Extractor(Protocol):
-    async def extract(self, message: str) -> Change: ...
+    async def extract(self, message: str, telemetry: Telemetry) -> Change: ...
     async def close(self) -> None: ...
 
 
@@ -42,20 +43,24 @@ class AgentScopeExtractor:
     async def close(self) -> None:
         await self.model.client.close()
 
-    async def extract(self, message: str) -> Change:
-        from agentscope.message import SystemMsg, UserMsg
-        from agentscope.tool import ToolChoice
+    async def extract(self, message: str, telemetry: Telemetry) -> Change:
+        from agentscope.message import UserMsg
+        from openai import APITimeoutError
 
-        response = await self.model.generate_structured_output(
-            messages=[
-                SystemMsg(name="system", content=PROMPT),
+        from .agent import budget_agent
+
+        agent = budget_agent(self.model, PROMPT, telemetry)
+        try:
+            response = await agent.reply(
                 UserMsg(name="user", content=message),
-            ],
-            structured_model=Budget,
-            tool_choice=ToolChoice(mode="generate_structured_output"),
-        )
+                structured_schema=Budget,
+            )
+        except APITimeoutError as exc:
+            raise TimeoutError() from exc
+        if response.structured_output is None:
+            raise ValueError("No structured budget output")
         # A null from the model must never erase a value supplied on a previous turn.
-        fields = Budget.model_validate(response.content).model_dump(exclude_none=True)
+        fields = Budget.model_validate(response.structured_output).model_dump(exclude_none=True)
         if not fields:
             raise UnsupportedInput()
         change = Change.model_validate(fields)

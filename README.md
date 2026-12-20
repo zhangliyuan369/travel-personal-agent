@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.2.0 · 差旅预算比较 API**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.3.0 · 差旅预算比较 API**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 第一条可运行的业务流程覆盖 S09 费用估算和 S10 方案比较。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。所有金额来自请求，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -57,7 +57,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 - HTTP 200 表示本轮处理结束。缺少数据时返回 WAITING_INPUT 和缺失字段，补充时带上 run_id 与最新 expected_version。SUCCEEDED 表示核算完成，即使所有选项都超预算也会返回差额。
 - 提交新一轮时换请求键。相同用户、相同键与内容返回当时的回执。请求键冲突或版本过期返回 409。修改同一预算任务生成下一版回执。更新中省略的字段保留，显式 null 清空该字段，更新 hotels 会整组替换。改变住宿晚数不会自动推算其他费用。
 - 金额最多两位小数，建议用字符串提交，返回值以十进制字符串表示。缺失 nightly_cap 时超标额为 null。非住宿费用为零需要显式填 0。
-- 当前同步返回核算结果。原设计中的异步队列、SSE、行程规划、政策检索、Langfuse 与长期记忆尚未接入。
+- 当前同步返回核算结果。原设计中的异步队列、SSE、行程规划、政策检索与长期记忆尚未接入。
 
 等价的结构化请求如下。
 
@@ -77,11 +77,31 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 若启用，规则无法完整解析时会把当前 message 发送给所配置的模型服务，可能产生费用。AgentScope 2.0 负责结构化提取。服务检查阿拉伯数字金额、明确的晚数和酒店名是否出现在原文，核算始终由 Python 执行。请复核返回的 budget，数字存在也可能被模型分错类别。不要将敏感资料或密钥写入聊天消息。
 
+每轮文本提取创建独立的 BudgetAgent。它只能调用一次 GenerateStructuredOutput，模型和 SDK 重试都已关闭。模型请求超时 20 秒，提取流程总超时 25 秒。规则命中与已完成请求的回放不会调用模型。只有通过校验的结果才能写入新版本，提取失败可用原请求键重试。
+
+## 可选的 Langfuse 追踪
+
+本项目通过独立的 OpenTelemetry Provider 向 [Langfuse OTLP 接收端](https://langfuse.com/integrations/native/opentelemetry) 批量发送数据。可单独安装 `python -m pip install -e ".[dev,trace]"`，也可用 `.[dev,agent,trace]` 启用所有开发依赖。在启动服务的终端配置以下环境变量，密钥请通过本地凭据管理方式注入。
+
+| 变量 | 值 |
+| --- | --- |
+| TRAVEL_TRACING | 设为 1 开启，其他值或未设置时关闭 |
+| LANGFUSE_BASE_URL | 所在区域的服务根地址，如 https://cloud.langfuse.com 或本机 http://localhost:3000，程序自动追加 /api/public/otel/v1/traces |
+| LANGFUSE_PROJECT_ID | 项目 ID，取自项目设置 |
+| LANGFUSE_SECRET_KEY | 对应项目的 Secret Key，仅服务端使用 |
+
+1. 检查 `GET /healthz` 中的 tracing。true 只表示导出器配置完成，不能证明平台已接收数据。
+2. 提交上面的报价请求，复制响应头 X-Trace-Id，在 Langfuse 中按 ID 查找。每个被采样的请求独立追踪。同一预算的多次修改可按根节点 metadata.run_id 关联。追踪遵循 OpenTelemetry 采样设置，未采样的请求没有该响应头。
+3. 展开 travel.chat。首次文本请求经过 turn.preflight 和 budget.route。只有需要模型时才有 budget.extract 和子节点 budget.model。写入新版本时 turn.commit 下有 budget.assess。同键重放沿用原回执，不重复核算。
+4. 追踪包含执行耗时、路由、结果状态、服务端生成的任务 UUID、版本、计数、模型名及服务商返回的 Token 数。业务埋点不采集用户原文、报价、用户身份、会话标识、请求键或异常原文。追踪覆盖进入业务处理的 chat 请求，不含鉴权失败、请求体校验失败与 GET 接口。
+
+未配置密钥或缺少追踪依赖时，服务记录警告并关闭追踪。异步导出失败或队列满时可能丢失追踪，不改变预算回执。不要将此追踪用作业务审计账本。
+
 ## 存储与测试
 
 默认数据库为 `var/travel.sqlite3`，可通过 TRAVEL_DB 更改文件路径。数据库存储报价、回执和请求指纹，本地启动工厂只使用一个固定用户 local，轮换令牌不会切换身份。请仅在个人本机运行。单进程对同键的文本请求合并调用，跨进程只保证一个版本落库。
 
-在安装开发依赖的 Python 环境运行以下命令。未安装 agent 依赖时会跳过模型适配器测试，该测试使用实际 SDK 和预设的模型服务响应。
+在安装开发依赖的 Python 环境运行以下命令。仅安装 dev 时会跳过依赖 agent 或 trace 的集成测试。全量测试使用实际 AgentScope SDK、预设模型响应和本机 OTLP 接收端，不需要外部账号。
 
 ```bash
 python -m pytest -q

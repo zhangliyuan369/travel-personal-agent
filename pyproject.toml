@@ -4,18 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "travel-personal-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "Personal travel assistant — auditable trip budget comparisons"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1",
     "pydantic>=2.11,<3",
     "uvicorn>=0.34,<1",
+    "opentelemetry-api>=1.39,<2",
 ]
 
 [project.optional-dependencies]
 agent = ["agentscope==2.0.13", "socksio>=1,<2"]
-dev = ["pytest>=8,<10", "httpx>=0.28,<1", "ruff>=0.12,<1"]
+trace = ["opentelemetry-sdk==1.46.2", "opentelemetry-exporter-otlp-proto-http==1.46.2"]
+dev = ["pytest>=8,<10", "httpx>=0.28,<1", "httpx2>=2.5,<3", "ruff>=0.12,<1"]
 
 [tool.setuptools.packages.find]
 where = ["backend/src"]

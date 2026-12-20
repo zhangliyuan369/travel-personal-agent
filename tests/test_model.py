@@ -27,7 +27,7 @@ def completion(arguments):
                                 "id": "t",
                                 "type": "function",
                                 "function": {
-                                    "name": "generate_structured_output",
+                                    "name": "GenerateStructuredOutput",
                                     "arguments": json.dumps(arguments),
                                 },
                             }
@@ -75,3 +75,70 @@ def test_real_sdk_with_stubbed_completion(tmp_path, monkeypatch):
         error = send("e", "请看看这笔钱")
         assert error.status_code == 502 and "private" not in error.text
         assert send("e", "住2晚").status_code == 200
+
+
+def test_model_usage_privacy_and_call_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    pytest.importorskip("agentscope")
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from travel.telemetry import Telemetry
+
+    sink = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(sink))
+    extractor = AgentScopeExtractor("test-model", "private-api-key", "http://127.0.0.1:1/v1")
+    good = completion({"limit": 87654})
+    from openai.types.completion_usage import CompletionUsage
+
+    good.usage = CompletionUsage(prompt_tokens=67, completion_tokens=15, total_tokens=82)
+    bad = completion({"nights": -1})
+    create = AsyncMock(side_effect=[good, bad, RuntimeError("private-error")])
+    monkeypatch.setattr(extractor.model.client.chat.completions, "create", create)
+    with TestClient(
+        create_app(tmp_path / "db", {"key": "private-owner"}, extractor, Telemetry(provider))
+    ) as client:
+
+        def submit(key, text):
+            return client.post(
+                "/api/v1/chat",
+                headers={"Authorization": "Bearer key", "Idempotency-Key": key},
+                json={"session_id": "private-session", "message": text},
+            )
+
+        ok = submit("a", "private-text 总预算为87654元")
+        assert ok.status_code == 200
+        assert submit("b", "这次住几晚").status_code == 502
+        assert create.await_count == 2
+        assert submit("c", "请分析住宿费").status_code == 502
+        assert create.await_count == 3
+        for call in create.await_args_list:
+            assert [t["function"]["name"] for t in call.kwargs["tools"]] == [
+                "GenerateStructuredOutput"
+            ]
+        assert "private-text" not in str(create.await_args_list[1].kwargs["messages"])
+        spans = sink.get_finished_spans()
+        wire = repr([(s.name, s.attributes, s.events, s.status.description) for s in spans])
+        for secret in (
+            "private-api-key",
+            "private-owner",
+            "private-error",
+            "private-session",
+            "private-text",
+            "87654",
+        ):
+            assert secret not in wire
+        trace = {
+            s.name: s for s in spans if s.context.trace_id == int(ok.headers["X-Trace-Id"], 16)
+        }
+        generation = trace["budget.model"]
+        assert generation.parent.span_id == trace["budget.extract"].context.span_id
+        assert generation.attributes["gen_ai.usage.input_tokens"] == 67
+        assert generation.attributes["gen_ai.usage.output_tokens"] == 15
+        assert generation.attributes["gen_ai.request.model"] == "test-model"
+        assert (
+            trace["travel.chat"].attributes["langfuse.observation.metadata.route"]
+            == "agentscope"
+        )

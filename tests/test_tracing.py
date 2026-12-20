@@ -1,0 +1,133 @@
+"""Exercise the wire format without a Langfuse account or external requests."""
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from fastapi.testclient import TestClient
+from travel.main import from_env
+
+
+def configure(monkeypatch, tmp_path):
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_on")
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    monkeypatch.setenv("TRAVEL_TOKEN", "private-token")
+    monkeypatch.setenv("TRAVEL_DB", str(tmp_path / "db"))
+    monkeypatch.delenv("TRAVEL_MODEL", raising=False)
+    monkeypatch.setenv("TRAVEL_TRACING", "1")
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "test-project")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "test-secret")
+
+
+def post(client, key="private-key", message="预算87654元"):
+    return client.post(
+        "/api/v1/chat",
+        headers={"Authorization": "Bearer private-token", "Idempotency-Key": key},
+        json={"session_id": "private-session", "message": message},
+    )
+
+
+@pytest.mark.parametrize("base", ["", "http://remote.example", "https://user@remote.example"])
+def test_disabled_on_invalid_config(monkeypatch, tmp_path, base):
+    configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("LANGFUSE_BASE_URL", base)
+    with TestClient(from_env()) as client:
+        assert client.get("/healthz").json()["tracing"] is False
+        response = post(client)
+        assert response.status_code == 200
+        assert "x-trace-id" not in response.headers
+
+
+@pytest.fixture
+def collector(monkeypatch, tmp_path):
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+    calls = []
+
+    class Sink(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            calls.append((self.path, self.headers, body))
+            self.send_response(self.server.code)
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Sink) as server:
+        server.code = 200
+        monkeypatch.setenv("LANGFUSE_BASE_URL", f"http://127.0.0.1:{server.server_port}/")
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            yield server, calls
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_langfuse_otlp_wire_and_redaction(collector):
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    _, calls = collector
+    with TestClient(from_env()) as client:
+        assert client.get("/healthz").json()["tracing"]
+        first = post(client)
+        replay = post(client)
+        conflict = post(client, message="住3晚")
+        assert first.json() == replay.json()
+        assert conflict.status_code == 409
+
+    # Provider shutdown drains the queue. Inspect every exported span.
+    spans = []
+    assert calls
+    for path, headers, body in calls:
+        assert path == "/api/public/otel/v1/traces"
+        assert headers["Authorization"] == "Bearer test-secret"
+        assert headers["langfuse-project-id"] == "test-project"
+        assert headers["x-langfuse-ingestion-version"] == "4"
+        assert headers["Content-Type"] == "application/x-protobuf"
+        for private in [
+            "private-token",
+            "private-session",
+            "87654",
+            "private-key",
+            "test-secret",
+        ]:
+            assert private.encode() not in body
+        packet = ExportTraceServiceRequest.FromString(body)
+        for resource in packet.resource_spans:
+            for scope in resource.scope_spans:
+                spans.extend(scope.spans)
+
+    def by_trace(response):
+        trace_id = response.headers["X-Trace-Id"]
+        return {s.name: s for s in spans if s.trace_id.hex() == trace_id}
+
+    main = by_trace(first)
+    assert main["budget.assess"].parent_span_id == main["turn.commit"].span_id
+    assert main["turn.commit"].parent_span_id == main["travel.chat"].span_id
+    assert set(by_trace(replay)) == {"turn.preflight", "travel.chat"}
+    assert by_trace(conflict)["travel.chat"].status.code == 2
+    assert all(not s.events for s in spans)
+    assert len({s.trace_id for s in spans}) == 3
+
+
+def test_export_failure_does_not_change_receipts(collector):
+    server, calls = collector
+    server.code = 401
+    with TestClient(from_env()) as client:
+        first = post(client)
+        assert first.status_code == 200
+        assert post(client).json() == first.json()
+    assert calls
+
+
+def test_unsampled_turn_has_no_lookup_id(collector, monkeypatch):
+    _, calls = collector
+    monkeypatch.setenv("OTEL_TRACES_SAMPLER", "always_off")
+    with TestClient(from_env()) as client:
+        result = post(client)
+        assert result.status_code == 200 and "x-trace-id" not in result.headers
+    assert calls == []
