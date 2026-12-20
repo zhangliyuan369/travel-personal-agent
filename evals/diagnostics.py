@@ -49,6 +49,16 @@ def observe(spans):
         ),
         None,
     )
+    prefix = "langfuse.observation.metadata."
+    validations = {
+        s.attributes.get(prefix + "attempt"): s.attributes
+        for s in spans
+        if s.name == "plan.validation"
+    }
+    first = validations.get("1", {})
+    second = validations.get("2", {})
+    repair = first.get(prefix + "result") == "repair" and len(calls) >= 2
+    final = second if repair else first
     usage = [
         (
             s.attributes.get("gen_ai.usage.input_tokens"),
@@ -60,6 +70,13 @@ def observe(spans):
     return {
         "route": route or ("agentscope" if calls else "rejected"),
         "model_calls": len(calls),
+        "first_validation_pass": first.get(prefix + "result") == "accepted" if first else None,
+        "first_rejection": first.get(prefix + "reason"),
+        "first_field": first.get(prefix + "field"),
+        "repair": repair,
+        "repair_accepted": second.get(prefix + "result") == "accepted" if repair else None,
+        "final_rejection": final.get(prefix + "reason"),
+        "final_field": final.get(prefix + "field"),
         "model_errors": sum(s.status.status_code.name == "ERROR" for s in calls),
         "usage_missing": len(calls) - len(known),
         "input_tokens": sum(i for i, _ in known) if known else None,

@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.11.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.12.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -340,13 +340,17 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 
 若启用，规则无法完整解析时会把当前 message 发送给所配置的模型服务，可能产生费用。AgentScope 2.0 负责结构化提取。服务检查阿拉伯数字金额、明确的晚数和酒店名是否出现在原文，核算始终由 Python 执行。请复核返回的 budget，数字存在也可能被模型分错类别。不要将敏感资料或密钥写入聊天消息。
 
+在 `/api/v1/plans` 中，若只缺住宿晚数，回复“三晚”即可。只缺总预算或非住宿费用时，可直接回复金额或 0。还有多个缺项时，单独回复数字会返回 422，原计划保持不变。使用模型时，服务还会传递限定范围内的已有任务名和待填字段名，历史消息、偏好与报价保留在服务端。
+
+若提取结构无效、遗漏了明确的需求或误推住宿晚数，服务会附上固定错误码和纠正提示，最多重新提取一次，两次共用 25 秒。模型服务异常、没有原文依据的城市或金额直接失败。只有校验通过才进入调度。
+
 在 /api/v1/chat 中，每轮文本提取创建独立的 BudgetAgent。它只能调用一次 GenerateStructuredOutput，模型和 SDK 重试都已关闭。模型请求超时 20 秒，提取流程总超时 25 秒。规则命中与已完成请求的回放不会调用模型。只有通过校验的结果才能写入新版本，提取失败可用原请求键重试。
 
 ### 用本地配置测试百炼
 
 安装 `python -m pip install -e ".[dev,agent,trace]"`。首次使用时将 [.env.example](.env.example) 复制为 `.env`，只在本地文件中填写与接入地域匹配的密钥。已有配置时请勿覆盖。不要提交或分享 `.env`。项目不会自动读取该文件。
 
-在已激活的虚拟环境中，从仓库根目录运行下面的命令。它显式加载配置，使用一条虚构的预算与天气需求测试模型，可能产生调用费用。天气响应固定。查看输出中 `model_calls`、`passed` 和 `skill_calls` 是否均为 1。
+在已激活的虚拟环境中，从仓库根目录运行下面的命令。它显式加载配置，使用一条虚构的预算与天气需求测试模型，可能产生调用费用。天气响应固定。预期 `passed` 和 `skill_calls` 均为 1。常规路径 `model_calls` 为 1，触发一次修复时为 2。
 
 ```bash
 python -m dotenv -f .env run -- python -m evals.e2e --suite probes --case forecast_with_allowance --llm
@@ -356,7 +360,7 @@ python -m dotenv -f .env run -- python -m evals.e2e --suite probes --case foreca
 
 ## 真实模型与中文需求提取评测
 
-[复现步骤、逐组结果与失败记录](docs/language-evaluation.md) · [中文场景](evals/language.py)
+[复现步骤、逐组结果与失败记录](docs/language-evaluation.md) · [中文场景](evals/language.py) · [新增验证场景](evals/holdout.py)
 
 在仓库根目录运行。默认仅使用规则。配置好 TRAVEL_MODEL、TRAVEL_MODEL_KEY、TRAVEL_MODEL_URL 并显式加上 `--llm` 后，只有规则无法完整识别的请求才交给 AgentScope。模型只能提取天气、预算和酒店比较相关的字段。语料使用固定的虚构行程，天气返回固定数据。回归未全部通过时命令返回 1，仍会保存报告。
 
@@ -365,9 +369,10 @@ python -m pip install -e ".[dev,agent,trace]"
 python -m evals.e2e --suite language --report var/evals/language-rules.json
 python -m evals.e2e --suite language --llm --report var/evals/language.json
 python -m evals.e2e --suite probes --llm --report var/evals/probes.json
+python -m evals.e2e --suite holdout --llm --report var/evals/holdout.json
 ```
 
-本机 Qwen2.5-1.5B-Instruct Q4_K_M 实测，规则加模型在调优用的 18 个场景中通过 18 个，在另外编写的 8 个场景中通过 4 个。报告按场景记录首次失败环节，保留每轮的检查结果、调用次数和模型用量。默认的 16 个端到端回归场景仍使用无生成模型的路径。
+Qwen3.7 Flash 首次运行新增的 12 个场景时通过 10 个。两个失败场景均涉及行程天数，后续已纳入回归。详见评测记录中的分组结果和调用量。报告按场景记录首次失败环节，保留每轮的检查结果、调用次数和模型用量。默认的 16 个端到端回归场景仍使用无生成模型的路径。
 
 ## 可选的 Langfuse 追踪
 
@@ -410,7 +415,7 @@ python -m evals.e2e --models models --report var/evals/hybrid.json
 | 效率 | 每轮从提交请求到收到响应的耗时和技能调用次数。P50/P95 取升序第 ⌈样本数 × 分位数⌉ 项，排除准备数据、回读和上传时间 |
 | 可靠性 | 天气超时或连续 503 最多尝试两次，429 不重试。用例还验证失败后独立任务能否完成、同键重放是否引发额外调用 |
 
-**统计口径**　每个场景只执行一次，包含规定的多轮交互与内部工具重试。全部轮次通过才算一个成功任务。场景异常仍留在分母。报告中的 `task_pass_at_1` 是本次通过场景数除以所选场景数。它用于开发回归，无法代表真实流量下的模型表现。政策检索的 30 道开发题与排程的 500 个合成样本单独统计。
+**统计口径**　每个场景只执行一次，包含规定的多轮交互、最多一次结构化提取修复和内部工具重试。全部轮次通过才算一个成功任务。场景异常仍留在分母。报告中的 `task_pass_at_1` 是本次通过场景数除以所选场景数。它用于开发回归，无法代表真实流量下的模型表现。政策检索的 30 道开发题与排程的 500 个合成样本单独统计。
 
 **排查失败**　查看报告的 `summary.failed_cases`，再按场景名定位 `cases[].turns[]` 中的错误字段和 `trace_id`。例如，回答金额正确但出现 `trajectory.skill_calls` 时，应核对重复调用或缓存失效。[评测器测试](tests/test_e2e.py)故意引入错误金额、重复执行、偏好误写、场景崩溃和检索降级来检查评分逻辑。
 

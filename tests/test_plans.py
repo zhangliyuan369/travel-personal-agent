@@ -564,3 +564,64 @@ def test_v05_receipt_can_be_read_and_extended(make_client, tmp_path, requests_se
         assert result["version"] == 2 and len(requests_seen) == 2
         assert [t["attempts"] for t in result["tasks"]] == [0, 1, 1]
         assert result["tasks"][1]["depends_on"] == ["budget_estimate"]
+
+
+def test_repair_privacy_and_replay(monkeypatch, make_client):
+    pytest.importorskip("agentscope")
+    from test_model import completion
+
+    extractor = AgentScopeExtractor("test", "stub", "http://127.0.0.1:1/v1")
+    model = AsyncMock(
+        side_effect=[
+            completion(
+                {
+                    "intents": ["budget_estimate"],
+                    "budget": {"nights": -1},
+                    "city": "未通过的内容",
+                }
+            ),
+            completion({"intents": ["budget_estimate"], "budget": {"nights": 3}}),
+        ]
+    )
+    monkeypatch.setattr(extractor.model.client.chat.completions, "create", model)
+    with make_client(extractor=extractor) as client:
+        old = send(client, "first", "预算4132元，松亭每晚510元，其他费用合计1320元").json()
+        assert old["missing"] == ["nights"]
+        message = "我最后决定住3晚，帮我看看结余"
+        new = send(client, "next", message, old).json()
+        assert (
+            new["version"] == 2 and new["tasks"][0]["result"]["options"][0]["balance"] == "1282"
+        )
+        assert send(client, "next", message, old).json() == new
+        assert model.await_count == 2
+        for call in model.await_args_list:
+            messages = str(call.kwargs["messages"])
+            assert "已有任务：budget_estimate" in messages and "待填字段：nights" in messages
+            assert all(
+                k not in messages for k in ("松亭", "4132", old["run_id"], "未通过的内容")
+            )
+        assert "上次校验失败" in str(model.await_args_list[1].kwargs["messages"])
+
+
+def test_exhaustion_preserves_key_and_old_version(monkeypatch, make_client):
+    pytest.importorskip("agentscope")
+    from test_model import completion
+
+    extractor = AgentScopeExtractor("test", "stub", "http://127.0.0.1:1/v1")
+    bad = completion({"intents": ["budget_estimate"], "budget": {"limit": 2100, "nights": 3}})
+    model = AsyncMock(
+        side_effect=[
+            bad,
+            bad,
+            completion({"intents": ["budget_estimate"], "days": 4, "budget": {"limit": 2100}}),
+        ]
+    )
+    monkeypatch.setattr(extractor.model.client.chat.completions, "create", model)
+    with make_client(extractor=extractor) as client:
+        old = send(client, "a", "预算2300元").json()
+        message = "出行4天，这趟总预算2100元，估一下"
+        assert send(client, "b", message, old).status_code == 422
+        assert model.await_count == 2
+        new = send(client, "b", message, old).json()
+        assert new["version"] == 2 and new["trip"]["budget"]["nights"] is None
+        assert model.await_count == 3

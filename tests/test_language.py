@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("opentelemetry.sdk.trace")
 from travel.intents import ModelPatch
 
-from evals import e2e, language
+from evals import e2e, holdout, language
 from evals.diagnostics import Provider
 
 
@@ -103,14 +103,20 @@ def test_attribution_and_redaction(monkeypatch):
             completion({"intents": ["budget_estimate"], "budget": {"limit": 987654}}),
             RuntimeError("secret-provider-response"),
             completion({"intents": ["weather_query"], "city": "杭州"}),
+            completion({"intents": ["weather_query"], "city": "杭州"}),
         ],
     )
     assert report["summary"]["failure_counts"] == {
-        "extraction_rejected": 1,
+        "extraction_rejected": 2,
         "model_error": 1,
-        "routing": 1,
     }
-    assert report["summary"]["usage_missing"] == 3 and report["summary"]["input_tokens"] is None
+    first, failed, last = (c["turns"][0] for c in report["cases"])
+    assert first["first_rejection"] == "ungrounded" and not first["repair"]
+    assert failed["first_validation_pass"] is None and not failed["repair"]
+    assert last["first_rejection"] == last["final_rejection"] == "missing_budget"
+    assert last["repair"] and not last["repair_accepted"]
+    assert last["http"] == 422 and not last["calls"] and not last["state"]
+    assert report["summary"]["usage_missing"] == 4 and report["summary"]["input_tokens"] is None
     assert not any(
         s in json.dumps(report, ensure_ascii=False)
         for s in ("secret-provider-response", "杭州", "987654")
@@ -160,3 +166,186 @@ def test_probe_partition_and_local_cli(monkeypatch, tmp_path):
     data = json.loads(out.read_text())
     assert data["suite"] == "travel-language-probes-v1" and data["summary"]["scenarios"] == 1
     assert data["summary"]["model_calls"] == 0
+
+
+def test_model_repair_metrics(monkeypatch):
+    pytest.importorskip("agentscope")
+    from test_model import completion
+
+    from evals.publish import scores
+
+    days = next(c for c in language.PROBES if c.name == "days_not_nights")
+    report = run_stub(
+        monkeypatch,
+        [scenario("weather_and_limit"), days, scenario("temperature")],
+        [
+            completion({"intents": ["budget_estimate"], "budget": {"limit": 3000}}),
+            completion(
+                {
+                    "intents": ["weather_query", "budget_estimate"],
+                    "city": "杭州",
+                    "budget": {"limit": 3000},
+                }
+            ),
+            completion(
+                {
+                    "intents": ["budget_estimate"],
+                    "days": 4,
+                    "budget": {"limit": 2200, "nights": 3},
+                }
+            ),
+            completion({"intents": ["budget_estimate"], "days": 4, "budget": {"limit": 2200}}),
+            completion({"intents": ["weather_query"], "city": "杭州", "days": -1}),
+            completion({"intents": ["weather_query"], "city": "杭州"}),
+        ],
+    )
+    summary = report["summary"]
+    assert summary["first_rejections"] == {
+        "missing_weather": 1,
+        "unsupported_nights": 1,
+        "schema": 1,
+    }
+    assert summary["passed"] == summary["first_validations"] == 3
+    assert summary["first_validation_passed"] == 0
+    assert summary["repairs"] == summary["repair_accepted"] == 3
+    assert summary["skill_calls"] == 2 and summary["model_calls"] == 6
+    assert all(c["turns"][0]["final_rejection"] is None for c in report["cases"])
+    items = list(scores(report))
+    assert [s["value"] for s in items if s["name"] == "travel.first_validation_pass"] == [0] * 3
+    assert [s["value"] for s in items if s["name"] == "travel.repair_accepted"] == [1] * 3
+
+
+def test_comparison_budget_is_a_constraint(monkeypatch):
+    pytest.importorskip("agentscope")
+    from test_model import completion
+
+    compare = next(c for c in language.PROBES if c.name == "compare_alternatives")
+    report = run_stub(
+        monkeypatch,
+        [compare],
+        [
+            completion(
+                {
+                    "intents": ["trip_compare", "budget_estimate"],
+                    "budget": {"limit": 1900, "nights": 3, "other_total": 600},
+                }
+            )
+        ],
+    )
+    assert report["summary"]["passed"] == 1
+    assert report["cases"][0]["turns"][0]["calls"] == {"trip_compare": 1}
+
+
+def test_holdout_partition_and_deterministic_turns():
+    assert len({c.name for c in holdout.CASES}) == len(holdout.CASES) == 12
+    assert not {c.name for c in holdout.CASES}.intersection(
+        c.name for c in language.CASES + language.PROBES
+    )
+    fixed = [c for c in holdout.CASES if not any(t.allow_model for t in c.turns)]
+    report, _ = e2e.evaluate(fixed, suite=holdout.VERSION)
+    assert report["summary"]["passed"] == len(fixed) == 6
+    assert report["summary"]["first_validations"] == report["summary"]["model_calls"] == 0
+
+
+def test_context_is_allowlisted_and_counts_are_grounded():
+    from travel.budget import Budget
+    from travel.extraction import UnsupportedInput, check_budget_source
+    from travel.intents import _prompt, _validate_output
+
+    prompt = _prompt(
+        ["trip_compare", "policy_query"], ["hotels.保密酒店", "travel.内部会场", "nights"]
+    )
+    assert "已有任务：trip_compare" in prompt and "待填字段：hotels,nights" in prompt
+    assert not any(value in prompt for value in ("保密酒店", "内部会场", "policy_query"))
+    check_budget_source(Budget(nights=2), "只安排两晚")
+    with pytest.raises(UnsupportedInput):
+        check_budget_source(Budget(nights=2), "住十二晚")
+    with pytest.raises(UnsupportedInput):
+        check_budget_source(Budget(limit=4), "全程4天")
+    patch = _validate_output(
+        {"intents": ["weather_query"], "departure": "下周五"}, "下周五天气比较冷吗", ()
+    )
+    assert patch.days is None
+
+
+def test_deadline_includes_repair(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from travel import intents
+    from travel.extraction import AgentScopeExtractor
+    from travel.telemetry import Telemetry
+
+    calls = []
+    budgets = []
+
+    def deadline(seconds):
+        budgets.append(seconds)
+        return asyncio.timeout(0.1)
+
+    async def structured(*args):
+        calls.append(args[0])
+        if len(calls) == 1:
+            return {"intents": ["weather_query"], "city": "杭州"}
+        await asyncio.sleep(1)
+        pytest.fail("repair outlived the extraction deadline")
+
+    monkeypatch.setattr(intents, "asyncio", SimpleNamespace(timeout=deadline))
+    extractor = object.__new__(AgentScopeExtractor)
+    monkeypatch.setattr(extractor, "structured", structured)
+    text = scenario("weather_and_limit").turns[0].request
+    with pytest.raises(TimeoutError):
+        asyncio.run(intents.extract_patch(text, set(), [], extractor, Telemetry()))
+    assert budgets == [25] and calls == [text, text]
+
+
+def test_repair_rechecks_source_and_never_schedules_invalid_output(monkeypatch):
+    pytest.importorskip("agentscope")
+    from test_model import completion
+
+    report = run_stub(
+        monkeypatch,
+        [scenario("weather_and_limit")],
+        [
+            completion({"intents": ["weather_query"], "city": "杭州"}),
+            completion(
+                {
+                    "intents": ["weather_query", "budget_estimate"],
+                    "city": "杭州",
+                    "budget": {"limit": 9999},
+                }
+            ),
+        ],
+    )
+    row = report["cases"][0]["turns"][0]
+    assert row["first_rejection"] == "missing_budget"
+    assert row["final_rejection"] == "ungrounded" and row["final_field"] == "budget"
+    assert row["http"] == 422 and row["repair_accepted"] is False
+    assert not row["calls"] and not row["state"]
+
+
+@pytest.mark.parametrize(
+    ("message", "days", "nights"),
+    [
+        ("出行8天，总预算4600元，帮我做个估算", 8, None),
+        ("要停留三天，入住一晚，总预算4600元，帮我估算", 3, 1),
+        ("第二天有会，住宿两晚，总预算4600元，帮我核算", None, 2),
+    ],
+)
+def test_restore_explicit_durations(message, days, nights):
+    from travel.intents import _validate_output
+
+    patch = _validate_output(
+        {"intents": ["budget_estimate"], "budget": {"limit": 4600}}, message, ()
+    )
+    assert patch.days == days and patch.budget.nights == nights
+
+
+def test_do_not_pick_between_conflicting_durations():
+    from travel.intents import Rejected, _validate_output
+
+    with pytest.raises(Rejected) as error:
+        _validate_output(
+            {"intents": ["budget_estimate"]}, "出差4天还是出差7天？总开销是多少", ()
+        )
+    assert error.value.reason == "missing_days"

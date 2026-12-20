@@ -1,4 +1,4 @@
-"""Opt-in AgentScope 2.0 adapter. Only this turn is sent to the provider."""
+"""Opt-in AgentScope 2.0 adapter. One independent extraction per call."""
 
 import re
 from decimal import Decimal
@@ -15,6 +15,14 @@ class Extractor(Protocol):
 
 
 class UnsupportedInput(Exception):
+    pass
+
+
+class InvalidModelOutput(ValueError):
+    """A completed model request without a usable tool response."""
+
+
+class UnsupportedNights(UnsupportedInput):
     pass
 
 
@@ -68,7 +76,7 @@ class AgentScopeExtractor:
         except APITimeoutError as exc:
             raise TimeoutError() from exc
         if response.structured_output is None:
-            raise ValueError("No structured output")
+            raise InvalidModelOutput("No structured output")
         return response.structured_output
 
     async def extract(self, message: str, telemetry: Telemetry) -> Change:
@@ -83,10 +91,6 @@ class AgentScopeExtractor:
 
 
 def check_budget_source(change: Budget, message: str) -> None:
-    if change.nights is not None and not re.search(
-        rf"(?<![\d.+-]){change.nights}\s*晚", message
-    ):
-        raise UnsupportedInput()
     if change.nightly_cap is not None:
         # A quoted price and an explicit cap may both occur in the same message.
         caps = re.finditer(
@@ -103,9 +107,24 @@ def check_budget_source(change: Budget, message: str) -> None:
             raise UnsupportedInput()
         amounts.append(hotel.nightly)
     # Reject ungrounded amounts. This check cannot establish their semantic roles.
-    numbers = {Decimal(s) for s in re.findall(r"(?<![\d.,+-])\d+(?:\.\d+)?(?![\d.,])", message)}
+    numbers = {
+        Decimal(s)
+        for s in re.findall(r"(?<![\d.,+-])\d+(?:\.\d+)?(?![\d.,]|\s*[天晚])", message)
+    }
     if any(value is not None and value not in numbers for value in amounts):
         raise UnsupportedInput()
+
+    if change.nights is not None:
+        chinese = "一二三四五六七八九十"
+        variants = [str(change.nights)]
+        if change.nights <= 10:
+            variants.append(chinese[change.nights - 1])
+        if change.nights == 2:
+            variants.append("两")
+        if not re.search(
+            rf"(?<![\d.+一二三四五六七八九十两百千-])(?:{'|'.join(variants)})\s*晚", message
+        ):
+            raise UnsupportedNights()
 
 
 def parse_explicit(message: str) -> Change | None:

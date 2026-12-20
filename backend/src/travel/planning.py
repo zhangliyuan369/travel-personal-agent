@@ -354,6 +354,7 @@ class Planner:
                             old.missing if old else [],
                             self.extractor,
                             self.tracing,
+                            active=tuple(old.intents) if old else (),
                         )
                     if patch.budget is not None and not patch.budget.model_dump(
                         exclude_none=True

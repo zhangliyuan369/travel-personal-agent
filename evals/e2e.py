@@ -21,7 +21,7 @@ from travel.main import create_app
 from travel.policy import PolicyService
 from travel.telemetry import Telemetry
 
-from . import language
+from . import holdout, language
 from .diagnostics import Provider, failure, observe
 from .scenarios import CASES, Scenario, Turn
 
@@ -92,7 +92,8 @@ def grade(turn: Turn, response, spans, previous, mode):
     actual = Counter(s.name.removeprefix("skill.") for s in tools)
     outcome, trajectory = [], []
     metrics = observe(spans)
-    if metrics["model_calls"] > int(turn.allow_model):
+    allowed_calls = 1 + int(metrics["repair"]) if turn.allow_model else 0
+    if metrics["model_calls"] > allowed_calls:
         trajectory.append("model_budget")
     if len(roots) != 1 or any(f"{s.context.trace_id:032x}" != trace_id for s in spans):
         trajectory.append("trace")
@@ -281,6 +282,13 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
         },
         "failure_counts": dict(Counter(r["failure"] for r in results if r["failure"])),
         "model_calls": sum(r["model_calls"] for r in rows),
+        "first_validations": sum(r["first_validation_pass"] is not None for r in rows),
+        "first_validation_passed": sum(r["first_validation_pass"] is True for r in rows),
+        "first_rejections": dict(
+            Counter(r["first_rejection"] for r in rows if r["first_rejection"])
+        ),
+        "repairs": sum(r["repair"] for r in rows),
+        "repair_accepted": sum(r["repair_accepted"] is True for r in rows),
         "usage_missing": sum(r["usage_missing"] for r in rows),
         "input_tokens": sum(r["input_tokens"] or 0 for r in rows)
         if any(r["input_tokens"] is not None for r in rows)
@@ -311,7 +319,7 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--suite", choices=["regression", "language", "probes"], default="regression"
+        "--suite", choices=["regression", "language", "probes", "holdout"], default="regression"
     )
     parser.add_argument(
         "--llm", action="store_true", help="Allow AgentScope fallback for the language suite"
@@ -322,7 +330,7 @@ def main():
     parser.add_argument("--langfuse", action="store_true")
     args = parser.parse_args()
     if args.llm and args.suite == "regression":
-        parser.error("--llm requires --suite language or probes")
+        parser.error("--llm requires --suite language, probes or holdout")
     try:
         llm = Provider.from_env() if args.llm else None
     except ValueError as exc:
@@ -330,6 +338,7 @@ def main():
     cases, version = {
         "regression": (CASES, VERSION),
         "language": (language.CASES, language.VERSION),
+        "holdout": (holdout.CASES, holdout.VERSION),
         "probes": (language.PROBES, "travel-language-probes-v1"),
     }[args.suite]
     selected = [case for case in cases if not args.case or case.name == args.case]

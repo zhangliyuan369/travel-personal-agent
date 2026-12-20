@@ -10,13 +10,15 @@ from pydantic import Field, ValidationError, field_validator
 from .budget import Budget, Hotel, Label, StrictModel
 from .extraction import (
     AgentScopeExtractor,
+    InvalidModelOutput,
     UnsupportedInput,
+    UnsupportedNights,
     check_budget_source,
     parse_explicit,
 )
 from .itinerary import Schedule
 from .runtime import ModelUnavailable
-from .telemetry import Telemetry
+from .telemetry import Telemetry, metadata
 from .weather import WeatherQuery
 
 Intent = Literal[
@@ -128,6 +130,15 @@ def _number(raw: str) -> int:
 
 
 def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
+    # Interpret short replies only when their unit and the pending slot agree.
+    reply = message.strip().rstrip("。").strip()
+    if missing == ["nights"] and (match := re.fullmatch(rf"(?:一共)?({COUNT})晚?", reply)):
+        return Patch(budget=Budget(nights=_number(match[1])))
+    if match := re.fullmatch(r"([0-9]{1,10}(?:\.[0-9]{1,2})?)元?", reply):
+        if missing in (["limit"], ["other_total"]):
+            return Patch(budget=Budget(**{missing[0]: match[1]}))
+        if len(missing) != 1 or not missing[0].startswith("hotels."):
+            raise UnsupportedInput()
     fields = {}
     costs = {}
     intents = []
@@ -287,6 +298,8 @@ city 是目的城市，origin 是出发城市，region 是省州，departure 是
 days 是出行天数。hotel_names 仅用于比价。budget.limit 是总预算，nights 是明确的住宿晚数，
 other_total 是所有非住宿费用合计，hotels 是含 name 与 nightly 的酒店报价列表，
 nightly_cap 是每晚住宿标准。不得根据天数推算晚数，不能将单项费用作为合计。
+仅问哪家便宜时，即使提供总预算，也只选 trip_compare。明确另问总开销、结余或是否超预算才同时选 budget_estimate。
+出差5天不等于住4晚。未给晚数就省略 nights。补充信息时仅提取本轮变化，不复述旧值。
 示例：“苏州明天气温如何”提取 {"intents":["weather_query"],"city":"苏州","departure":"明天"}。
 “整趟最多花800元”提取 {"intents":["budget_estimate"],"budget":{"limit":800}}。"""
 
@@ -316,8 +329,131 @@ def _restore_quotes(patch: Patch, message: str) -> None:
         )
 
 
+MODEL_INTENTS = {"weather_query", "budget_estimate", "trip_compare"}
+CONTEXT_FIELDS = {
+    "city",
+    "region",
+    "departure",
+    "days",
+    "limit",
+    "nights",
+    "other_total",
+    "hotels",
+    "comparison_quotes",
+}
+WEATHER = re.compile(r"天气|预报|气温|下雨|降雨|带伞")
+COMPARE = re.compile(
+    r"对比|比一比|哪家|哪个.{0,10}(?:划算|便宜|省钱)|比较.{0,15}(?:酒店|房价|和|与)|性价比"
+)
+COST = re.compile(
+    r"核算|估算|估一下|总费用|总开销|结余|超预算|够不够|够用|控制在|算算|费用估计"
+)
+HINTS = {
+    "schema": "严格按工具字段名、类型和取值范围返回完整对象。",
+    "unsupported_nights": "晚数缺乏明确依据。只提到天数时保留 days 并省略 nights。",
+    "missing_weather": "不要遗漏天气查询。",
+    "missing_compare": "不要遗漏酒店比价。",
+    "missing_budget": "不要遗漏费用核算。",
+    "missing_limit": "不要遗漏原文给出的总预算金额。",
+    "missing_days": "不要遗漏明确的出行天数。",
+    "empty": "没有提取到需求。检查本轮是否补充了待填字段。",
+}
+
+
+def _prompt(active, missing):
+    tasks = sorted(MODEL_INTENTS.intersection(active))
+    gaps = sorted(CONTEXT_FIELDS.intersection(k.split(".", 1)[0] for k in missing))
+    if not tasks and not gaps:
+        return PROMPT
+    return PROMPT + f"\n已有任务：{','.join(tasks)}。待填字段：{','.join(gaps)}。仅用于消歧。"
+
+
+class Rejected(UnsupportedInput):
+    def __init__(self, reason: str, field: str):
+        self.reason = reason
+        self.field = field
+
+
+def _restore_duration(patch: Patch, message: str) -> None:
+    """Recover explicit trip lengths only. Never derive one unit from the other."""
+    counts = re.findall(
+        rf"(?<![\d.+一二三四五六七八九十两百千周期第-])({COUNT})\s*([天晚])", message
+    )
+    days = {_number(n) for n, unit in counts if unit == "天"}
+    nights = {_number(n) for n, unit in counts if unit == "晚"}
+    if patch.days and patch.days not in days:
+        raise Rejected("ungrounded", "days")
+    if days and patch.days is None:
+        if len(days) != 1 or not re.search(
+            rf"(?:出差|出行|旅行|出门|全程|行程|待|停留|共计|一共|共)\s*({COUNT})\s*天", message
+        ):
+            raise Rejected("missing_days", "days")
+        length = next(iter(days))
+        if length > 365:
+            raise Rejected("ungrounded", "days")
+        patch.days = length
+    if len(nights) == 1 and re.search(rf"(?:住|住宿|入住)\s*({COUNT})\s*晚", message):
+        budget = patch.budget or Budget()
+        if budget.nights is None:
+            patch.budget = Budget.model_validate(
+                {**budget.model_dump(), "nights": next(iter(nights))}
+            )
+
+
+def _validate_output(raw: dict, message: str, active: tuple[Intent, ...]) -> Patch:
+    parsed = ModelPatch.model_validate(raw)
+    patch = Patch.model_validate(parsed.model_dump(exclude_none=True))
+    for field in ("origin", "city", "region", "departure"):
+        word = getattr(patch, field)
+        if word and word not in message:
+            raise Rejected("ungrounded", field)
+    if any(name not in message for name in patch.hotel_names or []):
+        raise Rejected("ungrounded", "hotel_names")
+    try:
+        if patch.budget:
+            check_budget_source(patch.budget, message)
+        _restore_quotes(patch, message)
+    except UnsupportedNights as exc:
+        raise Rejected("unsupported_nights", "nights") from exc
+    except UnsupportedInput as exc:
+        raise Rejected("ungrounded", "budget") from exc
+
+    _restore_duration(patch, message)
+    weather = WEATHER.search(message)
+    compare = COMPARE.search(message)
+    cost = COST.search(message)
+    if "weather_query" in patch.intents and not weather:
+        raise Rejected("ungrounded", "intents")
+    if "trip_compare" in patch.intents and not compare:
+        raise Rejected("ungrounded", "intents")
+    if weather and "weather_query" not in patch.intents:
+        raise Rejected("missing_weather", "intents")
+    if compare and "trip_compare" not in patch.intents:
+        raise Rejected("missing_compare", "intents")
+    if cost and "budget_estimate" not in patch.intents and "budget_estimate" not in active:
+        raise Rejected("missing_budget", "intents")
+    if (compare or "trip_compare" in active) and not cost:
+        # A spending cap constrains a comparison, it does not request another task.
+        patch.intents = [i for i in patch.intents if i != "budget_estimate"]
+    if re.search(r"(?:总?预算(?:为|是|改为)?|控制在|最多花)\s*\d+", message) and (
+        not patch.budget or patch.budget.limit is None
+    ):
+        raise Rejected("missing_limit", "limit")
+    if not patch.intents and not patch.model_dump(
+        exclude={"intents"}, exclude_none=True, exclude_defaults=True
+    ):
+        raise Rejected("empty", "intents")
+    return patch
+
+
 async def extract_patch(
-    message: str, regions: set[str], missing: list[str], extractor, tracing: Telemetry
+    message: str,
+    regions: set[str],
+    missing: list[str],
+    extractor,
+    tracing: Telemetry,
+    *,
+    active: tuple[Intent, ...] = (),
 ) -> tuple[Patch, str]:
     if re.search(r"不要|不查|取消|不用|别查|订票|下单|付款|预订|支付", message):
         raise UnsupportedInput()
@@ -326,40 +462,45 @@ async def extract_patch(
         return patch, "rules"
     if not isinstance(extractor, AgentScopeExtractor):
         raise UnsupportedInput()
-    try:
-        async with asyncio.timeout(25):
-            raw = await extractor.structured(message, tracing, PROMPT, ModelPatch, "plan")
-        patch = Patch.model_validate(raw)
-    except (TimeoutError, ValidationError):
-        raise
-    except Exception as exc:
-        raise ModelUnavailable() from exc
-    if patch.policy_question is not None or "policy_query" in patch.intents:
-        raise UnsupportedInput()
-    if patch.itinerary is not None or "itinerary_plan" in patch.intents:
-        raise UnsupportedInput()
-    for word in (
-        patch.origin,
-        patch.city,
-        patch.region,
-        patch.departure,
-        *(patch.hotel_names or []),
-    ):
-        if word and word not in message:
-            raise UnsupportedInput()
-    if patch.budget:
-        check_budget_source(patch.budget, message)
-    _restore_quotes(patch, message)
-    if "trip_compare" in patch.intents and not re.search(
-        r"比较|对比|哪家|哪个|便宜|划算|性价比", message
-    ):
-        raise UnsupportedInput()
-    if patch.days and not any(
-        _number(n) == patch.days for n in re.findall(rf"(?<!\d)({COUNT})\s*天", message)
-    ):
-        raise UnsupportedInput()
-    if "weather_query" in patch.intents and not re.search(
-        r"天气|预报|气温|下雨|降雨|带伞", message
-    ):
-        raise UnsupportedInput()
-    return patch, "agentscope"
+    prompt = _prompt(active, missing)
+    async with asyncio.timeout(25):
+        for attempt in (1, 2):
+            try:
+                raw = await extractor.structured(message, tracing, prompt, ModelPatch, "plan")
+            except InvalidModelOutput:
+                raw = None
+            except TimeoutError:
+                raise
+            except Exception as exc:
+                raise ModelUnavailable() from exc
+            with tracing.span("plan.validation") as span:
+                metadata(span, attempt=attempt)
+                try:
+                    patch = _validate_output(raw, message, active)
+                except ValidationError as exc:
+                    loc = exc.errors(include_input=False)[0]["loc"]
+                    field = next(
+                        (
+                            k
+                            for k in reversed(loc)
+                            if k in ModelPatch.model_fields or k in Budget.model_fields
+                        ),
+                        "output",
+                    )
+                    rejection = Rejected("schema", field)
+                except Rejected as exc:
+                    rejection = exc
+                else:
+                    metadata(span, result="accepted")
+                    return patch, "agentscope"
+                repair = attempt == 1 and rejection.reason in HINTS
+                metadata(
+                    span,
+                    result="repair" if repair else "rejected",
+                    reason=rejection.reason,
+                    field=rejection.field,
+                )
+                if not repair:
+                    raise rejection
+                prompt += f"\n上次校验失败（{rejection.reason}, {rejection.field}）。{HINTS[rejection.reason]}重新提取完整结果。"
+    raise UnsupportedInput()
