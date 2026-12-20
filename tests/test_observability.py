@@ -140,6 +140,43 @@ def test_usage_includes_repair_and_never_prices_partial_turns(monkeypatch, missi
         root.attributes["langfuse.observation.metadata.evaluation_id"]
         == report["evaluation_id"]
     )
+    report["observations"] = observations(spans)
+    generations = [
+        spec["generation"]
+        for nodes in report["observations"].values()
+        for spec in nodes.values()
+        if "generation" in spec
+    ]
+    total = round(sum(g["latency_ms"] for g in generations), 3)
+    assert len(generations) == 2 and summary["model_turns"] == 1
+    assert summary["model_ms"] == {"p50": total, "p95": total}
+    assert summary["model_request_ms"]["p50"] >= total > 0
+    with receiver() as sink:
+        monkeypatch.setenv("LANGFUSE_BASE_URL", sink.url)
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", "local-test")
+        monkeypatch.setenv("LANGFUSE_PROJECT_ID", "fixture")
+        monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+        monkeypatch.setenv("no_proxy", "localhost,127.0.0.1")
+        report["langfuse"] = publish(report, spans)
+        result = verify(report)
+        assert result["status"] == "verified" and result["generations_checked"] == 2
+        assert [s["value"] for s in sink.scores if s["name"] == "travel.model_ms"] == [total]
+        generation = [row for row in sink.observations if row["name"] == "plan.model"][-1]
+        generation["model"] = "unexpected"
+        generation["latency"] += 0.025
+        generation["usageDetails"]["output"] += 1
+        generation["metadata"]["estimated_cost_cny"] = "123"
+        bad = verify(report)
+        assert bad["status"] == "mismatch" and bad["mismatches"] == 1
+        assert bad["generation_mismatches"][generation["traceId"]][generation["id"]] == [
+            "model",
+            "latency_ms",
+            "output",
+            "estimated_cost_cny",
+        ]
+        assert "unexpected" not in str(bad)
+        del report["observations"][generation["traceId"]][generation["id"]]["generation"]
+        assert verify(report)["stage"] == "report"
     payload = json.dumps(report, ensure_ascii=False) + str([s.attributes for s in spans])
     assert not any(k in payload for k in ("never-publish-me", "杭州", ENDPOINT))
 
@@ -172,3 +209,52 @@ def test_failed_selection_is_local_and_preserves_prior_report(tmp_path, monkeypa
         with pytest.raises(SystemExit, match="2"):
             e2e.main()
     assert json.loads(prior.read_text()) == report
+
+
+def test_limited_page_resumes_at_same_cursor(monkeypatch):
+    import httpx
+
+    from evals.verify import pages
+
+    cursors, waits = [], []
+
+    def handler(request):
+        assert request.method == "GET"
+        cursors.append(request.url.params.get("cursor"))
+        if len(cursors) == 1:
+            return httpx.Response(200, json={"data": [1], "meta": {"cursor": "page2"}})
+        if len(cursors) == 2:
+            return httpx.Response(429, headers={"Retry-After": "12"})
+        return httpx.Response(200, json={"data": [2]})
+
+    monkeypatch.setattr("evals.verify.time.sleep", waits.append)
+    with httpx.Client(
+        base_url="https://example.invalid", transport=httpx.MockTransport(handler)
+    ) as client:
+        assert list(pages(client, "v2/observations", traceId="local")) == [1, 2]
+    assert cursors == [None, "page2", "page2"] and waits == [12]
+
+
+@pytest.mark.parametrize(
+    ("delay", "expected"), [("66", []), ("invalid", []), ("0", [1]), ("58", [58])]
+)
+def test_read_retry_is_bounded(monkeypatch, delay, expected):
+    import httpx
+
+    from evals.verify import read_page
+
+    calls, waits = [], []
+
+    def handler(request):
+        calls.append(request.method)
+        return httpx.Response(429, headers={"Retry-After": delay})
+
+    monkeypatch.setattr("evals.verify.time.sleep", waits.append)
+    with (
+        httpx.Client(
+            base_url="https://example.invalid", transport=httpx.MockTransport(handler)
+        ) as client,
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        read_page(client, "v3/scores", {})
+    assert waits == expected and calls == ["GET"] * (1 + len(expected))

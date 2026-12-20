@@ -40,6 +40,21 @@ class Provider:
         return AgentScopeExtractor(self.model, self.key, self.url)
 
 
+def generation(span):
+    """Whitelist metering fields only, never provider payloads or arbitrary attributes."""
+    attrs = span.attributes
+    prefix = "langfuse.observation.metadata."
+    return {
+        "model": attrs.get("gen_ai.request.model"),
+        "latency_ms": round((span.end_time - span.start_time) / 1_000_000, 3),
+        "input": attrs.get("gen_ai.usage.input_tokens"),
+        "output": attrs.get("gen_ai.usage.output_tokens"),
+        "cached_input_tokens": attrs.get(prefix + "cached_input_tokens"),
+        "estimated_cost_cny": attrs.get(prefix + "estimated_cost_cny"),
+        "price_version": attrs.get(prefix + "price_version"),
+    }
+
+
 def observe(spans):
     calls = [s for s in spans if s.name == "plan.model"]
     route = next(
@@ -60,25 +75,24 @@ def observe(spans):
     second = validations.get("2", {})
     repair = first.get(prefix + "result") == "repair" and len(calls) >= 2
     final = second if repair else first
-    usage = [
-        (
-            s.attributes.get("gen_ai.usage.input_tokens"),
-            s.attributes.get("gen_ai.usage.output_tokens"),
-        )
-        for s in calls
+    generations = [generation(s) for s in calls]
+    known = [
+        (g["input"], g["output"])
+        for g in generations
+        if g["input"] is not None and g["output"] is not None
     ]
-    known = [(i, o) for i, o in usage if i is not None and o is not None]
     prices = [
-        Decimal(s.attributes[prefix + "estimated_cost_cny"])
-        for s in calls
-        if prefix + "estimated_cost_cny" in s.attributes
+        Decimal(g["estimated_cost_cny"])
+        for g in generations
+        if g["estimated_cost_cny"] is not None
     ]
     cached = [
-        int(s.attributes[prefix + "cached_input_tokens"])
-        for s in calls
-        if prefix + "cached_input_tokens" in s.attributes
+        int(g["cached_input_tokens"])
+        for g in generations
+        if g["cached_input_tokens"] is not None
     ]
     return {
+        "model_ms": round(sum(g["latency_ms"] for g in generations), 3) if calls else None,
         "estimated_cost_cny": format(sum(prices, Decimal(0)), "f")
         if len(prices) == len(calls)
         else None,

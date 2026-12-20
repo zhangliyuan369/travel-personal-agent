@@ -35,6 +35,29 @@ class Sink(BaseHTTPRequestHandler):
                                 "name": span.name,
                             }
                         )
+                        if span.name == "plan.model":
+                            attrs = {a.key: a.value for a in span.attributes}
+                            srv.observations[-1].update(
+                                type=attrs["langfuse.observation.type"].string_value.upper(),
+                                model=attrs["gen_ai.request.model"].string_value,
+                                latency=(
+                                    span.end_time_unix_nano // 1_000_000
+                                    - span.start_time_unix_nano // 1_000_000
+                                )
+                                / 1000,
+                                usageDetails={
+                                    kind: attrs[key].int_value
+                                    for kind in ("input", "output")
+                                    if (key := "gen_ai.usage." + kind + "_tokens") in attrs
+                                },
+                                metadata={
+                                    k.removeprefix(
+                                        "langfuse.observation.metadata."
+                                    ): v.string_value
+                                    for k, v in attrs.items()
+                                    if k.startswith("langfuse.observation.metadata.")
+                                },
+                            )
             return self.send_json(200, {})
         if self.path == "/api/public/scores":
             scores = json.loads(body)
@@ -52,7 +75,10 @@ class Sink(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if srv.code != 200:
             return self.send_json(srv.code, {"message": "private-error"})
-        if url.path == "/api/public/v2/observations" and query["fields"] == ["core,basic"]:
+        if url.path == "/api/public/v2/observations" and query["fields"] in (
+            ["core,basic"],
+            ["core,basic,model,usage,metrics,metadata"],
+        ):
             data = [s for s in srv.observations if s["traceId"] == query["traceId"][0]]
         elif url.path == "/api/public/v3/scores" and query["fields"] == ["subject"]:
             data = [s for s in srv.scores if s["id"] in query["id"][0].split(",")]

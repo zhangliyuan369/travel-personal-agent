@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.13.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.14.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -360,6 +360,8 @@ python -m dotenv -f .env run -- python -m evals.e2e --suite probes --case foreca
 
 ## 真实模型与中文需求提取评测
 
+[V0.14 千问与 Langfuse 云端评测](docs/cloud-evaluation.md)覆盖 38 个已知回归场景。46 轮请求中有 23 轮调用了千问，这部分请求的 P50 为 3.83 秒，P95 为 7.86 秒。已从美区项目读回并核对全部 253 个节点和 429 个评分。
+
 [复现步骤、逐组结果与失败记录](docs/language-evaluation.md) · [中文场景](evals/language.py) · [新增验证场景](evals/holdout.py)
 
 在仓库根目录运行。默认仅使用规则。配置好 TRAVEL_MODEL、TRAVEL_MODEL_KEY、TRAVEL_MODEL_URL 并显式加上 `--llm` 后，只有规则无法完整识别的请求才交给 AgentScope。模型只能提取天气、预算和酒店比较相关的字段。语料使用固定的虚构行程，天气返回固定数据。回归未全部通过时命令返回 1，仍会保存报告。
@@ -430,7 +432,7 @@ python -m evals.verify --report var/evals/export.json
 
 [导出器](evals/publish.py)核对每轮响应的 Trace ID 后，先发送 OTLP，再向 [Langfuse Scores API](https://langfuse.com/docs/evaluation/evaluation-methods/scores-via-sdk) 分批提交评分。每轮有 `travel.outcome`、`travel.trajectory`、`travel.state`、`travel.latency_ms` 和 `travel.skill_calls` 五项。每个场景仅在末轮记录一次 `travel.task_pass`。完整运行对应 34 条 Trace 和 186 个评分。评分 ID 由评测版本、Trace ID 和指标名确定，备注只包含版本、检索方式、场景名和轮次。重新运行会产生新的 Trace ID。
 
-评测命令成功退出码为 0，回归失败为 1，导出失败为 2。导出错误会记录失败阶段，已完成的本地评测结果仍写入报告。第二条命令只读回节点与分数。verified 表示已匹配，pending 时可稍后重复核验，不必再次运行评测。自动化测试使用本机接收端校验报文与关联，未连接线上项目。
+评测命令成功退出码为 0，回归失败为 1，导出失败为 2。导出错误会记录失败阶段，已完成的本地评测结果仍写入报告。第二条命令只读回节点与分数。verified 表示已匹配，pending 时可稍后重复核验，不必再次运行评测。自动化测试使用本机接收端，真实云端联调单独运行。
 
 ## 存储与测试
 

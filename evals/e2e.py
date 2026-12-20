@@ -247,6 +247,13 @@ def run_case(case, traces, models, mode, llm=None, *, evaluation_id=None):
     return {"name": case.name, "passed": passed, "turns": rows}
 
 
+def latency_percentiles(values):
+    times = sorted(values)
+    return {
+        f"p{p}": times[math.ceil(len(times) * p / 100) - 1] if times else None for p in (50, 95)
+    }
+
+
 def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
     mode = "bge_m3+bm25+rrf+reranker" if models is not None else "bm25"
     evaluation_id = uuid4().hex
@@ -269,7 +276,7 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
             else next((r["failure"] for r in result["turns"] if r["failure"]), None)
         )
     rows = [row for case in results for row in case["turns"]]
-    times = sorted(row["latency_ms"] for row in rows)
+    model_rows = [r for r in rows if r["model_calls"]]
     passed = sum(c["passed"] for c in results)
     summary = {
         **cost_summary(rows, complete=not any(c.get("error") for c in results)),
@@ -306,10 +313,10 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
         "failed_turns": {
             k: sum(bool(r[k]) for r in rows) for k in ("outcome", "trajectory", "state")
         },
-        "request_ms": {
-            f"p{p}": times[math.ceil(len(times) * p / 100) - 1] if times else None
-            for p in (50, 95)
-        },
+        "request_ms": latency_percentiles(r["latency_ms"] for r in rows),
+        "model_turns": len(model_rows),
+        "model_request_ms": latency_percentiles(r["latency_ms"] for r in model_rows),
+        "model_ms": latency_percentiles(r["model_ms"] for r in model_rows),
     }
     return {
         "evaluation_id": evaluation_id,

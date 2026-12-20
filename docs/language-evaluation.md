@@ -125,4 +125,4 @@ python -m evals.e2e --suite probes --llm --case forecast_with_allowance
 
 先看 `summary.groups` 和 `failure_counts`，再看每个场景中首个 `failure` 非空的轮次。每个失败场景只统计一次主因，所有不匹配项仍保留在该轮的 `outcome`、`trajectory`、`state` 数组里。定位时可用 `trace_id` 对照请求链路。报告没有请求原文、模型回复、密钥或服务地址。
 
-仅显式添加 `--langfuse` 时导出。语言评测额外上报模型调用次数和已知的输入、输出 Token 数。存在对应校验时还会导出 `travel.first_validation_pass` 和 `travel.repair_accepted`。若某次模型调用没有返回用量，报告会标明缺失，全部缺失时为 null。测试使用本地接收端核对 Trace 和评分，尚未验证外部项目入库。真实服务若在中途拒收，已成功发送的批次可能仍保留在服务端。
+仅显式添加 `--langfuse` 时导出。语言评测额外上报模型调用次数和已知的输入、输出 Token 数。存在对应校验时还会导出 `travel.first_validation_pass` 和 `travel.repair_accepted`。若某次模型调用没有返回用量，报告会标明缺失，全部缺失时为 null。后续的 [V0.14 云端评测](cloud-evaluation.md)已验证真实项目入库及回读。真实服务若在中途拒收，已成功发送的批次可能仍保留在服务端。
