@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass, field
+from decimal import Decimal
 from urllib.parse import urlsplit
 
 from travel.extraction import AgentScopeExtractor
@@ -67,7 +68,22 @@ def observe(spans):
         for s in calls
     ]
     known = [(i, o) for i, o in usage if i is not None and o is not None]
+    prices = [
+        Decimal(s.attributes[prefix + "estimated_cost_cny"])
+        for s in calls
+        if prefix + "estimated_cost_cny" in s.attributes
+    ]
+    cached = [
+        int(s.attributes[prefix + "cached_input_tokens"])
+        for s in calls
+        if prefix + "cached_input_tokens" in s.attributes
+    ]
     return {
+        "estimated_cost_cny": format(sum(prices, Decimal(0)), "f")
+        if len(prices) == len(calls)
+        else None,
+        "priced_calls": len(prices),
+        "cached_input_tokens": sum(cached) if len(cached) == len(calls) else None,
         "route": route or ("agentscope" if calls else "rejected"),
         "model_calls": len(calls),
         "first_validation_pass": first.get(prefix + "result") == "accepted" if first else None,
@@ -112,3 +128,41 @@ def failure(row):
     if row["outcome"]:
         return "outcome"
     return None
+
+
+def cost_summary(rows, *, complete):
+    from travel.usage import PRICE_VERSION
+
+    priced = sum(row["priced_calls"] for row in rows)
+    amounts = [row["estimated_cost_cny"] for row in rows]
+    known = complete and None not in amounts
+    return {
+        "price_version": PRICE_VERSION if priced else None,
+        "priced_calls": priced,
+        "unpriced_calls": sum(row["model_calls"] for row in rows) - priced,
+        "estimated_cost_cny": format(sum(map(Decimal, amounts), Decimal(0)), "f")
+        if known
+        else None,
+    }
+
+
+def failures(cases):
+    """One minimal, reproducible record per failed scenario, including early exits."""
+    for case in cases:
+        if case["passed"]:
+            continue
+        row = next((r for r in case["turns"] if r["failure"]), {})
+        yield {
+            "case": case["name"],
+            "group": case["group"],
+            "turn": row.get("turn"),
+            "failure": case["failure"],
+            "trace_id": row.get("trace_id"),
+            "http": row.get("http"),
+            "first_rejection": row.get("first_rejection"),
+            "final_rejection": row.get("final_rejection"),
+            "field": row.get("final_field"),
+            "checks": {
+                key: row[key] for key in ("outcome", "trajectory", "state") if row.get(key)
+            },
+        }

@@ -20,6 +20,11 @@ def scores(report):
             metrics["skill_calls"] = ("NUMERIC", sum(row["calls"].values()))
             if report["suite"].startswith("travel-language-"):
                 metrics["model_calls"] = ("NUMERIC", row["model_calls"])
+                if row["model_calls"] and row.get("estimated_cost_cny") is not None:
+                    metrics["estimated_cost_cny"] = (
+                        "NUMERIC",
+                        float(row["estimated_cost_cny"]),
+                    )
                 for key in ("first_validation_pass", "repair_accepted"):
                     if row[key] is not None:
                         metrics[key] = ("BOOLEAN", int(row[key]))

@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from uuid import uuid4
 
 import httpx
 from fastapi.testclient import TestClient
@@ -22,7 +23,7 @@ from travel.policy import PolicyService
 from travel.telemetry import Telemetry
 
 from . import holdout, language
-from .diagnostics import Provider, failure, observe
+from .diagnostics import Provider, cost_summary, failure, failures, observe
 from .scenarios import CASES, Scenario, Turn
 
 URL = "/api/v1/plans"
@@ -218,7 +219,7 @@ def execute(case: Scenario, client, path, sink, mode):
     return rows
 
 
-def run_case(case, traces, models, mode, llm=None):
+def run_case(case, traces, models, mode, llm=None, *, evaluation_id=None):
     sink = InMemorySpanExporter()
     provider = TracerProvider(
         resource=Resource({"service.name": "travel-eval", "service.version": VERSION}),
@@ -232,7 +233,7 @@ def run_case(case, traces, models, mode, llm=None):
             path,
             {"first": "alice", "second": "bob"},
             extractor=llm.extractor() if llm else None,
-            telemetry=Telemetry(provider),
+            telemetry=Telemetry(provider, evaluation_id=evaluation_id),
             policies=PolicyService(models=models),
             grants={"alice": frozenset({"budget_estimate"})} if case.denied else None,
             weather_transport=weather_transport(case.weather),
@@ -248,10 +249,13 @@ def run_case(case, traces, models, mode, llm=None):
 
 def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
     mode = "bge_m3+bm25+rrf+reranker" if models is not None else "bm25"
+    evaluation_id = uuid4().hex
     results, traces = [], []
     for case in cases:
         try:
-            results.append(run_case(case, traces, models, mode, llm))
+            results.append(
+                run_case(case, traces, models, mode, llm, evaluation_id=evaluation_id)
+            )
         except Exception as exc:  # noqa: BLE001 - isolate each scenario
             # An unexpected crash counts as a failed task. Never export raw exception text.
             results.append(
@@ -268,6 +272,7 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
     times = sorted(row["latency_ms"] for row in rows)
     passed = sum(c["passed"] for c in results)
     summary = {
+        **cost_summary(rows, complete=not any(c.get("error") for c in results)),
         "scenarios": len(results),
         "passed": passed,
         "task_pass_at_1": passed / len(results),
@@ -307,6 +312,8 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
         },
     }
     return {
+        "evaluation_id": evaluation_id,
+        "failures": list(failures(results)),
         "suite": suite,
         "parser": "rules+agentscope" if llm else "rules",
         "model": llm.model if llm else None,
@@ -324,7 +331,11 @@ def main():
     parser.add_argument(
         "--llm", action="store_true", help="Allow AgentScope fallback for the language suite"
     )
-    parser.add_argument("--case")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--case")
+    selection.add_argument(
+        "--failed-from", type=Path, help="Rerun failed scenarios from the same suite"
+    )
     parser.add_argument("--models", type=Path, help="Load local BGE encoder and reranker once")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--langfuse", action="store_true")
@@ -342,6 +353,19 @@ def main():
         "probes": (language.PROBES, "travel-language-probes-v1"),
     }[args.suite]
     selected = [case for case in cases if not args.case or case.name == args.case]
+    if args.failed_from:
+        try:
+            prior = json.loads(args.failed_from.read_text(encoding="utf-8"))
+            if prior["suite"] != version:
+                parser.error("Select the same suite as the source report")
+            if args.report and args.report.resolve() == args.failed_from.resolve():
+                parser.error("Keep the original report and choose a different output path")
+            names = {case["name"] for case in prior["cases"] if case["passed"] is False}
+        except (KeyError, ValueError, TypeError, OSError):
+            parser.error("Invalid source report")
+        selected = [case for case in cases if case.name in names]
+        if not names or len(selected) != len(names):
+            parser.error("Source report has no failures or unknown cases")
     if not selected:
         parser.error("Unknown case in selected suite")
     models = None
@@ -350,15 +374,28 @@ def main():
 
         models = BGE(args.models)
     report, traces = evaluate(selected, models, llm, version)
+    if args.failed_from:
+        report["selection"] = "prior_failures"
+        report["rerun"] = {
+            "now_passing": [case["name"] for case in report["cases"] if case["passed"]],
+            "still_failing": report["summary"]["failed_cases"],
+        }
     if args.langfuse:
         from .publish import publish
+        from .verify import observations
 
+        report["observations"] = observations(traces)
         report["langfuse"] = publish(report, traces)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     if args.report:
         args.report.parent.mkdir(exist_ok=True, parents=True)
         args.report.write_text(text + "\n", encoding="utf-8")
-        print(json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=2))
+        print(
+            json.dumps(
+                {k: v for k, v in report.items() if k not in ("cases", "observations")},
+                indent=2,
+            )
+        )
     else:
         print(text)
     if args.langfuse and not report["langfuse"]["ok"]:

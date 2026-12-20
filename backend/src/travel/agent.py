@@ -5,6 +5,7 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.model import OpenAIChatModel
 
 from .telemetry import Telemetry
+from .usage import record_usage
 
 
 class ModelTrace(MiddlewareBase):
@@ -16,9 +17,7 @@ class ModelTrace(MiddlewareBase):
         with self.telemetry.span(f"{self.label}.model", "generation") as span:
             span.set_attribute("gen_ai.request.model", input_kwargs["current_model"].model)
             result = await next_handler()
-            if result.usage is not None:
-                span.set_attribute("gen_ai.usage.input_tokens", result.usage.input_tokens)
-                span.set_attribute("gen_ai.usage.output_tokens", result.usage.output_tokens)
+            record_usage(span, input_kwargs["current_model"], result.usage)
             return result
 
 

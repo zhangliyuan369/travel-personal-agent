@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from .budget import Budget
 from .extraction import UnsupportedInput, check_budget_source
 from .registry import Registry, Skill, SkillFailure
+from .usage import record_usage
 from .weather import WeatherQuery
 
 
@@ -84,9 +85,7 @@ async def ask_one(model, registry: Registry, allowed: frozenset[str], message: s
             raise SkillFailure(504, "timeout", "模型请求超时") from exc
         except Exception as exc:
             raise SkillFailure(502, "model_unavailable", "暂时无法选择技能") from exc
-        if result.usage:
-            span.set_attribute("gen_ai.usage.input_tokens", result.usage.input_tokens)
-            span.set_attribute("gen_ai.usage.output_tokens", result.usage.output_tokens)
+        record_usage(span, model, result.usage)
         calls = [block for block in result.content if isinstance(block, ToolCallBlock)]
         if len(calls) != 1:
             raise SkillFailure(422, "single_task_required", "请一次提交一项支持的查询")

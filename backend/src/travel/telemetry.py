@@ -13,7 +13,10 @@ LOG = logging.getLogger(__name__)
 
 
 class Telemetry:
-    def __init__(self, provider: trace.TracerProvider | None = None):
+    def __init__(
+        self, provider: trace.TracerProvider | None = None, *, evaluation_id: str | None = None
+    ):
+        self.evaluation_id = evaluation_id
         self.provider = provider
         self.tracer = (provider or trace.NoOpTracerProvider()).get_tracer("travel")
 
@@ -29,6 +32,8 @@ class Telemetry:
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
+            if root and self.evaluation_id:
+                metadata(span, evaluation_id=self.evaluation_id)
             try:
                 yield span
             except BaseException:
