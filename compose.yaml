@@ -1,0 +1,83 @@
+name: travel-agent
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: travel
+      POSTGRES_DB: travel
+      POSTGRES_PASSWORD: ${TRAVEL_PG_PASSWORD:?Run scripts/deploy.sh init}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "travel", "-d", "travel"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: redis
+    environment:
+      REDISCLI_AUTH: ${TRAVEL_CACHE_PASSWORD:?Run scripts/deploy.sh init}
+    command:
+      - sh
+      - -ec
+      - |
+        printf 'requirepass %s\nappendonly no\nsave ""\n' "$$REDISCLI_AUTH" | exec redis-server -
+    networks: [storage]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  api:
+    build: .
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks: [default, storage]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - journal:/var/lib/travel
+      - bge:/opt/travel/models
+    environment:
+      TRAVEL_TOKEN: ${TRAVEL_TOKEN:?Run scripts/deploy.sh init}
+      TRAVEL_DB: /var/lib/travel/travel.sqlite3
+      TRAVEL_POSTGRES_DSN: postgresql://travel:${TRAVEL_PG_PASSWORD:?Missing database password}@postgres:5432/travel
+      TRAVEL_REDIS_URL: redis://:${TRAVEL_CACHE_PASSWORD:?Missing cache password}@redis:6379/0
+      TRAVEL_BGE_DIR: /opt/travel/models
+      TRAVEL_MODEL: ${TRAVEL_MODEL:-}
+      TRAVEL_MODEL_KEY: ${TRAVEL_MODEL_KEY:-}
+      TRAVEL_MODEL_URL: ${TRAVEL_MODEL_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      TRAVEL_TRACING: ${TRAVEL_TRACING:-0}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+      LANGFUSE_PROJECT_ID: ${LANGFUSE_PROJECT_ID:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    command:
+      - sh
+      - -ec
+      - |
+        python /app/download_bge.py "$$TRAVEL_BGE_DIR"
+        exec python -m uvicorn travel.main:from_env --factory --host 0.0.0.0 --port 8000 --workers 1 --no-proxy-headers
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).close()"]
+      start_period: 15m
+      interval: 10s
+      timeout: 5s
+      retries: 6
+networks:
+  storage:
+    internal: true
+volumes:
+  pgdata:
+  journal:
+  bge:

@@ -1,0 +1,56 @@
+# 差旅 Agent 单机云部署
+
+适用于个人开发、回归和私有演示。建议从 x86-64 Linux、4 核、8 GB 内存、至少 40 GB 可用磁盘起步。需要 Bash、curl、Git、Docker Engine 和支持 `up --wait` 的 Docker Compose 插件。可用云厂商的浏览器终端完成操作。无需 GPU。当前单个服务令牌映射到同一个用户，暂不适合面向多个用户开放。
+
+## 先检查目标机器
+
+在云主机终端运行。现有仓库可直接切到开发分支，跳过克隆。
+
+```bash
+git clone --branch codex/v2-budget-api --single-branch https://github.com/zhangliyuan369/travel-personal-agent.git
+cd travel-personal-agent
+docker info >/dev/null
+docker compose version
+bash scripts/deploy.sh network
+```
+
+最后一条只访问 JevModel 公开文档页，不发送密钥。HTTP 200 只能表明文档页面可达。若返回 403，先核查网络，暂缓 Jev 实验。基础服务不依赖 Jev。主机还需要访问 Docker Hub、Debian 软件源、PyPI 和 Hugging Face。先验证网络和实际费用，再决定是否长期使用该地域。
+
+## 启动
+
+```bash
+bash scripts/deploy.sh up
+bash scripts/deploy.sh status
+curl -fsS http://127.0.0.1:8000/healthz
+```
+
+[部署脚本](../scripts/deploy.sh)在首次启动时生成权限为 600 的 .env.cloud，分别为接口、PostgreSQL、Redis 生成随机凭据。再次执行会复用原文件。已有数据卷却丢失配置时应先恢复原文件。不要在聊天、流水线或公开日志中输出该文件或展开后的 Compose 配置。
+
+[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。应用先检查并补齐约 1.17 GB 的模型文件，再启动一个 Uvicorn 进程。脚本等待健康检查并验证受保护的偏好接口，最长等待 20 分钟。启用下载的模型后，首次启动速度取决于网络。若超时，查看状态和日志后再决定是否重启。
+
+```bash
+docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail=60 api
+```
+
+在主机上访问 127.0.0.1:8000。需要从其他设备连接时，优先使用私有隧道。不要向公网开放 8000、5432、6379。正式对外服务前需要 TLS、独立用户鉴权和授权隔离。
+
+## 可选服务
+
+默认规则模式可直接查询示例政策、处理结构化差旅请求。启用千问时，使用云主机上的私有编辑器在 .env.cloud 中设置 TRAVEL_MODEL、TRAVEL_MODEL_KEY 和对应地域的 TRAVEL_MODEL_URL。启用上报时设置 TRAVEL_TRACING=1、LANGFUSE_BASE_URL、LANGFUSE_PROJECT_ID 和 LANGFUSE_SECRET_KEY。保存后再次执行 `bash scripts/deploy.sh up`。使用新生成的凭据，避免沿用曾公开过的密钥。
+
+[Jev 影子实验](cloud-and-jev.md)使用单独的云端脚本和密钥。它仅发送冻结的合成问题。需要 uv 和能访问服务商的网络。JevModel 密钥不会注入常驻服务。
+
+## 状态与维护
+
+| 数据 | 位置 | 恢复方式 |
+| --- | --- | --- |
+| 长期酒店偏好 | PostgreSQL 的 pgdata 卷 | 定期导出数据库并验证恢复 |
+| 计划、短期历史、幂等回执 | journal 卷中的 SQLite | 停止写入后备份整个卷，或使用 SQLite 在线备份 |
+| BGE 权重、分词器 | bge 卷 | 可重新下载，按固定摘要校验 |
+| 偏好缓存 | Redis 内存 | 丢失后从 PostgreSQL 回填 |
+
+停止服务并保留卷用 `bash scripts/deploy.sh stop`。更新前备份数据库、回执和配置，核对当前分支后执行 `git pull --ff-only`，再执行 `bash scripts/deploy.sh up`。删除主机时本机卷也可能丢失，需保留异机备份。未迁移 SQLite 前不要启动多个 API 副本。
+
+## 验证范围
+
+在开发工作区通过 Compose 配置解析，核对了端口、内部网络、依赖健康检查和重复初始化。另用 `bash scripts/cloud_check.sh` 在隔离环境启动真实 PostgreSQL、Redis 和 BGE，验证 208 项测试、30 条政策问题，并在 [Uvicorn 重启测试](../scripts/cloud_smoke.py) 中检查未授权访问、偏好存储、缓存回填、历史计划和幂等重放。该工作区没有可用的 Docker 守护进程，尚未实际构建并启动这组容器。

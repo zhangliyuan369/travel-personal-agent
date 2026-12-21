@@ -61,4 +61,5 @@ from xml.etree import ElementTree
 if ElementTree.parse(sys.argv[1]).find(".//skipped") is not None:
     raise SystemExit("Incomplete cloud check: skipped test")
 PY
+TRAVEL_DISPOSABLE_STACK=1 "$py" scripts/cloud_smoke.py
 "$py" -m evals.policy_cases --models models
