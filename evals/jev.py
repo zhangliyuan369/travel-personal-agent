@@ -16,7 +16,12 @@ from . import stratified
 from .e2e import URL, latency_percentiles, weather_transport
 from .scenarios import B, C, W
 
-ENDPOINT = "https://api.typesafe.ai/v1/systemone"
+# Each provider has its own credentials. Never retry a key on another host.
+PROVIDERS = {
+    "jevmodel": ("https://jevmodel.org/v1/systemone", "JEVMODEL_API_KEY"),
+    "typesafe": ("https://api.typesafe.ai/v1/systemone", "TYPESAFE_API_KEY"),
+}
+DEFAULT_PROVIDER = "jevmodel"
 MODEL = "jev-latest"
 RUBRIC = "travel-jev-route-v1"
 QUESTIONS = {
@@ -53,25 +58,32 @@ class Usage(BaseModel):
 
 
 class Decision(BaseModel):
+    model: str | None = Field(default=None, pattern=r"^jev[-a-zA-Z0-9_.]{1,60}$")
     answers: dict[str, Choice]
     usage: Usage | None = None
 
 
-def predict(client, key, message):
+def predict(client, key, message, *, provider=DEFAULT_PROVIDER):
     try:
         response = client.post(
-            ENDPOINT,
+            PROVIDERS[provider][0],
             headers={"Authorization": "Bearer " + key},
             json=payload(message),
             follow_redirects=False,
             timeout=15,
         )
         if response.status_code != 200:
+            # An intermediary may return a generic access page before authentication.
+            if response.status_code == 403 and "text/html" in response.headers.get(
+                "content-type", ""
+            ):
+                return {"error": "http_403_html"}
             return {"error": f"http_{response.status_code}"}
         data = Decision.model_validate_json(response.content)
         if data.answers.keys() != QUESTIONS.keys():
             return {"error": "missing_or_unknown_question"}
         return {
+            "model": data.model,
             "intents": sorted(k for k, v in data.answers.items() if v.choice == "present"),
             "confidence": {k: v.confidence for k, v in data.answers.items()},
             "usage": data.usage.model_dump() if data.usage else None,
@@ -114,7 +126,7 @@ def rules(message):
             return sorted(r.json()["intents"])
 
 
-def compare(cases, *, key=None, transport=None):
+def compare(cases, *, key=None, transport=None, provider=DEFAULT_PROVIDER):
     rows = []
     stop = False
     with httpx.Client(transport=transport) as client:
@@ -130,7 +142,7 @@ def compare(cases, *, key=None, transport=None):
             }
             if key and not stop:
                 start = perf_counter()
-                result = predict(client, key, turn.request)
+                result = predict(client, key, turn.request, provider=provider)
                 result["latency_ms"] = round((perf_counter() - start) * 1000, 3)
                 row["jev"] = result
                 if "error" in result:
@@ -151,6 +163,7 @@ def compare(cases, *, key=None, transport=None):
             "calls": len(calls),
             "valid": len(valid),
             "errors": len(calls) - len(valid),
+            "first_error": next((c["error"] for c in calls if "error" in c), None),
             "not_run": len(rows) - len(calls),
             "exact": sum(r["jev_exact"] for r in valid),
             "gained": sum(r["jev_exact"] and not r["rules_exact"] for r in valid),
@@ -169,18 +182,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=["dev", "test"], required=True)
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--live", action="store_true", help="Make billable TypeSafe calls")
+    parser.add_argument("--provider", choices=PROVIDERS, default=DEFAULT_PROVIDER)
+    parser.add_argument("--live", action="store_true", help="Make billable Jev calls")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    key = os.getenv("TYPESAFE_API_KEY", "").strip() if args.live else None
+    key_name = PROVIDERS[args.provider][1]
+    key = os.getenv(key_name, "").strip() if args.live else None
     if args.live and not key:
-        parser.error("Set TYPESAFE_API_KEY for --live")
+        parser.error(f"Set {key_name} for --live")
     cases, digest = samples(args.split)
     if args.limit is not None and not 1 <= args.limit <= len(cases):
         parser.error(f"--limit must be between 1 and {len(cases)}")
-    report = compare(cases[: args.limit], key=key)
+    report = compare(cases[: args.limit], key=key, provider=args.provider)
     report.update(
-        split=args.split, dataset_sha256=digest, rubric=RUBRIC, model=MODEL if key else None
+        provider=args.provider if key else None,
+        split=args.split,
+        dataset_sha256=digest,
+        rubric=RUBRIC,
+        model=MODEL if key else None,
     )
     if args.report:
         args.report.parent.mkdir(exist_ok=True, parents=True)

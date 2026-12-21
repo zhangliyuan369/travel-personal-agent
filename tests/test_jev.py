@@ -30,6 +30,7 @@ def test_shadow_scope_and_no_network_by_default(monkeypatch):
     assert (len(dev), len(test)) == (70, 40)
     assert {c.name for c in dev}.isdisjoint(c.name for c in test)
     monkeypatch.setenv("TYPESAFE_API_KEY", "unused")
+    monkeypatch.setenv("JEVMODEL_API_KEY", "unused")
 
     def offline(_):
         pytest.fail("unexpected network request")
@@ -44,7 +45,7 @@ def test_shadow_comparison_never_sends_gold():
     outputs = iter([decision(B), decision(B), decision(B, C, W), decision(B, C)])
 
     def handle(request):
-        assert str(request.url) == jev.ENDPOINT
+        assert str(request.url) == "https://jevmodel.org/v1/systemone"
         assert request.headers["authorization"] == "Bearer private-fixture"
         body = json.loads(request.content)
         assert set(body) == {"model", "questions", "state"}
@@ -65,14 +66,22 @@ def test_shadow_comparison_never_sends_gold():
 
 
 @pytest.mark.parametrize(
-    "reason", ["transport", "http_401", "invalid_response", "missing_or_unknown_question"]
+    "reason",
+    [
+        "transport",
+        "http_401",
+        "http_402",
+        "http_429",
+        "invalid_response",
+        "missing_or_unknown_question",
+    ],
 )
 def test_failure_stops_spending_and_preserves_rules(reason):
     def handle(request):
         if reason == "transport":
             raise httpx.ReadTimeout("sensitive")
-        if reason == "http_401":
-            return httpx.Response(401, text="sensitive")
+        if reason.startswith("http_"):
+            return httpx.Response(int(reason.split("_")[1]), text="sensitive")
         data = decision(B)
         if reason == "invalid_response":
             data["answers"][B]["confidence"] = 1.1
@@ -97,8 +106,73 @@ def test_failure_stops_spending_and_preserves_rules(reason):
 
 
 def test_live_requires_separate_key(monkeypatch):
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("JEVMODEL_API_KEY", raising=False)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "other-credential")
     monkeypatch.setenv("TRAVEL_MODEL_KEY", "unused")
     monkeypatch.setattr("sys.argv", ["jev", "--split", "dev", "--live"])
     with pytest.raises(SystemExit, match="2"):
         jev.main()
+
+
+@pytest.mark.parametrize(
+    "provider,host,key",
+    [
+        ([], "jevmodel.org", "fixture-jev-provider"),
+        (["--provider", "typesafe"], "api.typesafe.ai", "fixture-ts-provider"),
+    ],
+)
+def test_cli_provider_uses_only_its_own_credentials(monkeypatch, tmp_path, provider, host, key):
+    path = tmp_path / "result.json"
+    monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-ts-provider")
+    monkeypatch.setenv("JEVMODEL_API_KEY", "fixture-jev-provider")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["jev", "--split", "dev", "--live", "--limit", "1", "--report", str(path), *provider],
+    )
+    requests = []
+
+    def mock_send(self, request, **kwargs):
+        assert str(request.url) == f"https://{host}/v1/systemone"
+        assert request.headers["authorization"] == "Bearer " + key
+        assert not kwargs["follow_redirects"]
+        requests.append(request)
+        return httpx.Response(200, json={**decision(B), "model": "jev-1.14.0"})
+
+    monkeypatch.setattr(httpx.Client, "send", mock_send)
+    monkeypatch.setattr(jev, "rules", lambda _: [B])
+    assert jev.main() == 0
+    assert len(requests) == 1
+    report = json.loads(path.read_text())
+    assert report["provider"] == ("typesafe" if provider else "jevmodel")
+    assert report["rows"][0]["jev"]["model"] == "jev-1.14.0"
+    assert report["summary"]["jev"]["exact"] == 1
+    assert "fixture-" not in path.read_text()
+
+
+def test_redirect_does_not_forward_authorization():
+    urls = []
+
+    def handle(request):
+        urls.append(str(request.url))
+        return httpx.Response(307, headers={"location": "https://example.invalid/redirect"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True) as client:
+        assert jev.predict(client, "fixture", "查天气") == {"error": "http_307"}
+    assert urls == ["https://jevmodel.org/v1/systemone"]
+
+
+def test_html_403_stops_before_second_request_and_omits_page_content():
+    def blocked(request):
+        return httpx.Response(
+            403,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text="<title>Site Unavailable</title>untrusted-content",
+        )
+
+    report = jev.compare(
+        jev.samples("dev")[0][:2], key="fixture", transport=httpx.MockTransport(blocked)
+    )
+    summary = report["summary"]["jev"]
+    assert summary["first_error"] == "http_403_html"
+    assert (summary["calls"], summary["valid"], summary["not_run"]) == (1, 0, 1)
+    assert "untrusted-content" not in json.dumps(report)
