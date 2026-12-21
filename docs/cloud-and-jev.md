@@ -1,0 +1,50 @@
+# 在云端运行测试与 Jev 路由实验
+
+[项目首页](../README.md) · [分层会话评测](stratified-evaluation.md) · 2026-12-21
+
+## 云端开发与回归
+
+在 Linux x86-64 云工作区使用普通用户，准备 Bash、uv、Python 3.12 和可访问 Python 包及 Hugging Face 的网络。在仓库根目录运行
+
+```bash
+bash scripts/cloud_check.sh
+```
+
+[脚本](../scripts/cloud_check.sh)创建临时 Python 环境，校验并复用 models/ 下的 BGE-M3、重排模型与分词器。首次下载共约 1.17 GB。临时 PostgreSQL 和 Redis 使用随机密码，只监听本机。脚本运行所有测试，发现跳过项也会报错，随后执行 30 条政策问答对照。测试结束会清理临时服务、数据库和虚拟环境，保留模型文件。完整检查无需 Docker 或模型 API 密钥。
+
+本次云端检查有 202 项通过，0 项跳过，2 条 Python 弃用警告。混合检索找齐 22 题证据，8 题正确拒答，未发生降级。另启动一次临时 Uvicorn 服务，使用真实千问配置验证费用追问，并在同一实例检查偏好写入、缓存 TTL 和杭州政策混合检索。脚本内的自动测试不调用付费 API。
+
+## 常驻服务的边界
+
+当前脚本只用于测试。若要连续提供服务，可先在一台有持久盘的云主机上运行单实例 FastAPI，BGE 权重放在该主机，复用云端千问和 Langfuse。给 PostgreSQL 和 Redis 配置独立私网地址。应用启动时读取 TRAVEL_BGE_DIR、TRAVEL_POSTGRES_DSN 和 TRAVEL_REDIS_URL，带 TEST 的变量只供测试使用。
+
+当前 PostgreSQL 只保存长期酒店偏好，Redis 缓存这些偏好。TRAVEL_DB 指向的 SQLite 仍保存计划、版本和幂等回执，必须保留在持久卷上。部署多副本前先迁移共享状态。当前 from_env 只将一个服务令牌映射到同一个用户，接入多用户前需要独立身份和权限映射。
+
+## TypeSafe Jev 影子评测
+
+[实验程序](../evals/jev.py)单独运行。按 [TypeSafe HTTP 接口](https://docs.typesafe.ai/api/system-one)将一个虚构请求作为 state，附带三个独立的 [Choice](https://docs.typesafe.ai/primitives/choice) 问题，分别判断天气、费用估算和酒店比价。每项分别判断存在与否，因此可以同时命中多个意图。发送内容不含标准答案、会话 ID、偏好记录或规则预测。Jev 只提供候选标签，不提取金额、决定授权、写入数据库或改变主流程。
+
+只取冻结语料中 single 和 multi 两组的单轮题，要求所有目标意图均在上述范围内。标准答案包含因缺少参数而调用 0 次的技能。每题用独立的应用和数据库跑现有规则，通过 HTTP 返回的意图集合与预期完全相同才命中。HTTP 422 记为规则拒绝。测试题已经用于 V0.15，以下对照属于已知题回归。
+
+| 集合 | 题数 | 规则完全匹配 | 规则拒绝 | Jev 实测 |
+| --- | ---: | ---: | ---: | --- |
+| 开发集 | 70 | 50 | 20 | 待验证 |
+| 测试集 | 40 | 20 | 20 | 待验证 |
+
+在安装了开发与追踪依赖的云端 Python 环境运行。默认只跑规则，以下命令不会请求 Jev。
+
+```bash
+python -m pip install -e ".[dev,trace]"
+python -m evals.jev --split dev --report var/evals/jev-dev-rules.json
+python -m evals.jev --split test --report var/evals/jev-test-rules.json
+```
+
+真实请求需要将 TypeSafe 独立密钥作为 TYPESAFE_API_KEY 注入云端任务环境。不要把密钥写入代码或报告。只有显式添加 --live 才会发送虚构问题并可能产生费用。先在一题上验证连接。
+
+```bash
+python -m evals.jev --split dev --live --limit 1 --report var/evals/jev-pilot.json
+```
+
+完整对照省略 --limit，每题最多一次外部请求，无自动重试。发生网络、认证或响应格式错误时停止后续付费调用，继续计算规则结果。核对 valid、errors 和 not_run，再比较 exact、gained 和 lost。请求耗时和 token 分开记录。部分完成的报告不能代表全量结果。正式试验应记录服务端模型版本，当前调用使用 jev-latest 别名。
+
+本实验只评估意图集合。例如“去杭州要带伞吗，另外算算预算够不够”需要同时识别天气与费用。即使标签正确，城市、时间和金额仍要提取并校验。要证明可以减少千问调用，下一步还要验证参数齐全时的规则执行、缺项追问、端到端成功率和总耗时。

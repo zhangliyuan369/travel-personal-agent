@@ -1,1 +1,2 @@
 evals/data/**/*.jsonl text eol=lf
+scripts/*.sh text eol=lf
