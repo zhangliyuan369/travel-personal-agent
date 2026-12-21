@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.14.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
 已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
@@ -357,6 +357,10 @@ python -m dotenv -f .env run -- python -m evals.e2e --suite probes --case foreca
 ```
 
 要让本地服务也读取该文件，先按启动说明设置应用自己的 `TRAVEL_TOKEN`，然后运行 `python -m uvicorn travel.main:from_env --factory --host 127.0.0.1 --env-file .env`。两个凭据用途不同。北京地域兼容接口上的 Qwen3.7 Flash 和 Plus 会显式关闭思考模式，便于 AgentScope 指定结构化输出函数。
+
+## 500 条分层会话评测
+
+[实验方法、首测结果与复现命令](docs/stratified-evaluation.md)覆盖 7 类任务，按场景模板划分为开发集 400 条和测试集 100 条。分别记录规则验收、模型调用与抽样回答质量。数据、预期和校验值见[冻结语料](evals/data/v1/manifest.json)。
 
 ## 真实模型与中文需求提取评测
 

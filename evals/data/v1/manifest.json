@@ -1,0 +1,36 @@
+{
+  "dev": {
+    "version": "travel-stratified-v1",
+    "scenarios": 400,
+    "families": 40,
+    "turns": 540,
+    "groups": {
+      "single": 60,
+      "multi": 80,
+      "dialogue": 60,
+      "memory": 50,
+      "constraints": 50,
+      "policy": 50,
+      "reliability": 50
+    },
+    "model_allowed_turns": 20,
+    "sha256": "f8a6e87e09f72be0bd356921604b449157242ff8422ef28805cba2c774aa61c2"
+  },
+  "test": {
+    "version": "travel-stratified-v1",
+    "scenarios": 100,
+    "families": 10,
+    "turns": 150,
+    "groups": {
+      "single": 20,
+      "multi": 20,
+      "dialogue": 20,
+      "memory": 10,
+      "constraints": 10,
+      "policy": 10,
+      "reliability": 10
+    },
+    "model_allowed_turns": 20,
+    "sha256": "190297f3605089c6f7435fce37d6e04788655d598b203801e54b91888b578ea8"
+  }
+}

@@ -5,6 +5,7 @@ import json
 import math
 import sqlite3
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,7 +23,7 @@ from travel.main import create_app
 from travel.policy import PolicyService
 from travel.telemetry import Telemetry
 
-from . import holdout, language
+from . import holdout, judge, language, stratified
 from .diagnostics import Provider, cost_summary, failure, failures, observe
 from .scenarios import CASES, Scenario, Turn
 
@@ -177,7 +178,7 @@ def check_state(db_path, client, history, preference):
     return errors
 
 
-def execute(case: Scenario, client, path, sink, mode):
+def execute(case: Scenario, client, path, sink, mode, *, review=None):
     history, rows = [], []
     if case.preference:
         client.put(
@@ -213,13 +214,23 @@ def execute(case: Scenario, client, path, sink, mode):
         result["state"] = check_state(path, client, history, case.preference)
         result.update(turn=number, latency_ms=elapsed, http=response.status_code)
         result["failure"] = failure(result)
+        if review and review[1] == number and response.status_code == 200:
+            try:
+                result["judge"] = judge.grade(review[0], case, number, response.json())
+            except Exception:  # noqa: BLE001 - grading is isolated from the task
+                # Optional grading must never interrupt a session or reveal provider details.
+                result["judge"] = {
+                    "state": "error",
+                    "error": "judge_failure",
+                    "estimated_cost_cny": None,
+                }
         rows.append(result)
         if response.status_code != turn.http:
             break
     return rows
 
 
-def run_case(case, traces, models, mode, llm=None, *, evaluation_id=None):
+def run_case(case, traces, models, mode, llm=None, *, evaluation_id=None, review=None):
     sink = InMemorySpanExporter()
     provider = TracerProvider(
         resource=Resource({"service.name": "travel-eval", "service.version": VERSION}),
@@ -239,7 +250,7 @@ def run_case(case, traces, models, mode, llm=None, *, evaluation_id=None):
             weather_transport=weather_transport(case.weather),
         )
         with TestClient(app, headers={"Authorization": "Bearer first"}) as client:
-            rows = execute(case, client, path, sink, mode)
+            rows = execute(case, client, path, sink, mode, review=review)
     traces.extend(sink.get_finished_spans())
     passed = len(rows) == len(case.turns) and all(
         not (r["outcome"] or r["trajectory"] or r["state"]) for r in rows
@@ -254,20 +265,36 @@ def latency_percentiles(values):
     }
 
 
-def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
+def evaluate(
+    cases=CASES, models=None, llm=None, suite=VERSION, *, judge_per_group=0, workers=1
+):
+    if judge_per_group and not llm:
+        raise ValueError("Judging requires an explicit model")
+    targets = judge.select(cases, judge_per_group) if judge_per_group else {}
     mode = "bge_m3+bm25+rrf+reranker" if models is not None else "bm25"
     evaluation_id = uuid4().hex
-    results, traces = [], []
-    for case in cases:
+
+    def run(case):
+        spans = []
+        review = (llm, targets[case.name]) if case.name in targets else None
         try:
-            results.append(
-                run_case(case, traces, models, mode, llm, evaluation_id=evaluation_id)
+            result = run_case(
+                case, spans, models, mode, llm, evaluation_id=evaluation_id, review=review
             )
-        except Exception as exc:  # noqa: BLE001 - isolate each scenario
-            # An unexpected crash counts as a failed task. Never export raw exception text.
-            results.append(
-                {"name": case.name, "passed": False, "turns": [], "error": type(exc).__name__}
-            )
+        except Exception as exc:  # noqa: BLE001 - isolate failures without remote error bodies
+            result = {
+                "name": case.name,
+                "passed": False,
+                "turns": [],
+                "error": type(exc).__name__,
+            }
+        return result, spans
+
+    results, traces = [], []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for result, spans in pool.map(run, cases):
+            results.append(result)
+            traces.extend(spans)
     for case, result in zip(cases, results, strict=True):
         result["group"] = case.group
         result["failure"] = (
@@ -318,6 +345,8 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
         "model_request_ms": latency_percentiles(r["latency_ms"] for r in model_rows),
         "model_ms": latency_percentiles(r["model_ms"] for r in model_rows),
     }
+    if judge_per_group:
+        summary["judge"] = judge.summary(rows, targets, llm.model)
     return {
         "evaluation_id": evaluation_id,
         "failures": list(failures(results)),
@@ -333,11 +362,18 @@ def evaluate(cases=CASES, models=None, llm=None, suite=VERSION):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--suite", choices=["regression", "language", "probes", "holdout"], default="regression"
+        "--suite",
+        choices=["regression", "language", "probes", "holdout", "stratified"],
+        default="regression",
     )
     parser.add_argument(
-        "--llm", action="store_true", help="Allow AgentScope fallback for the language suite"
+        "--llm",
+        action="store_true",
+        help="Allow AgentScope fallback for language and stratified suites",
     )
+    parser.add_argument("--split", choices=["dev", "test"])
+    parser.add_argument("--judge-per-group", type=int, choices=range(11), default=0)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--case")
     selection.add_argument(
@@ -347,18 +383,27 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--langfuse", action="store_true")
     args = parser.parse_args()
+    if (args.suite == "stratified") != bool(args.split):
+        parser.error("Use --suite stratified together with --split dev or test")
+    if args.judge_per_group and (not args.llm or not args.split):
+        parser.error("--judge-per-group requires --suite stratified, --split and --llm")
+    if args.workers > 1 and args.models:
+        parser.error("Shared local retrieval models require --workers 1")
     if args.llm and args.suite == "regression":
-        parser.error("--llm requires --suite language, probes or holdout")
+        parser.error("--llm requires --suite language, probes, holdout or stratified")
     try:
         llm = Provider.from_env() if args.llm else None
     except ValueError as exc:
         parser.error(str(exc))
     cases, version = {
+        "stratified": ((), f"{stratified.VERSION}-{args.split}"),
         "regression": (CASES, VERSION),
         "language": (language.CASES, language.VERSION),
         "holdout": (holdout.CASES, holdout.VERSION),
         "probes": (language.PROBES, "travel-language-probes-v1"),
     }[args.suite]
+    if args.split:
+        cases, dataset = stratified.frozen(args.split)
     selected = [case for case in cases if not args.case or case.name == args.case]
     if args.failed_from:
         try:
@@ -380,7 +425,12 @@ def main():
         from travel.bge import BGE
 
         models = BGE(args.models)
-    report, traces = evaluate(selected, models, llm, version)
+    options = {}
+    if args.workers > 1 or args.judge_per_group:
+        options.update(workers=args.workers, judge_per_group=args.judge_per_group)
+    report, traces = evaluate(selected, models, llm, version, **options)
+    if args.split:
+        report["dataset"] = {**dataset, "split": args.split, "workers": args.workers}
     if args.failed_from:
         report["selection"] = "prior_failures"
         report["rerun"] = {

@@ -1,0 +1,541 @@
+{
+  "date": "2026-12-21",
+  "version": "0.15.0",
+  "dataset": "travel-stratified-v1",
+  "retrieval": "bm25",
+  "workers": 4,
+  "model": "qwen3.7-flash",
+  "langfuse_uploaded": false,
+  "dev": {
+    "sha256": "f8a6e87e09f72be0bd356921604b449157242ff8422ef28805cba2c774aa61c2",
+    "rules_only": {
+      "scenarios": 400,
+      "passed": 380,
+      "turns": 540,
+      "model_calls": 0,
+      "failure_counts": {
+        "unparsed": 20
+      },
+      "groups": {
+        "constraints": {
+          "passed": 50,
+          "total": 50
+        },
+        "dialogue": {
+          "passed": 60,
+          "total": 60
+        },
+        "memory": {
+          "passed": 50,
+          "total": 50
+        },
+        "multi": {
+          "passed": 70,
+          "total": 80
+        },
+        "policy": {
+          "passed": 50,
+          "total": 50
+        },
+        "reliability": {
+          "passed": 50,
+          "total": 50
+        },
+        "single": {
+          "passed": 50,
+          "total": 60
+        }
+      }
+    },
+    "with_fallback": {
+      "price_version": "bailian-beijing-flash-text-20261220",
+      "priced_calls": 20,
+      "unpriced_calls": 0,
+      "estimated_cost_cny": "0.0059070",
+      "scenarios": 400,
+      "passed": 400,
+      "task_pass_at_1": 1.0,
+      "turns": 540,
+      "expected_turns": 540,
+      "groups": {
+        "constraints": {
+          "passed": 50,
+          "total": 50
+        },
+        "dialogue": {
+          "passed": 60,
+          "total": 60
+        },
+        "memory": {
+          "passed": 50,
+          "total": 50
+        },
+        "multi": {
+          "passed": 80,
+          "total": 80
+        },
+        "policy": {
+          "passed": 50,
+          "total": 50
+        },
+        "reliability": {
+          "passed": 50,
+          "total": 50
+        },
+        "single": {
+          "passed": 60,
+          "total": 60
+        }
+      },
+      "failure_counts": {},
+      "model_calls": 20,
+      "first_validations": 20,
+      "first_validation_passed": 20,
+      "first_rejections": {},
+      "repairs": 0,
+      "repair_accepted": 0,
+      "usage_missing": 0,
+      "input_tokens": 26579,
+      "output_tokens": 995,
+      "failed_cases": [],
+      "skill_calls": 500,
+      "failed_turns": {
+        "outcome": 0,
+        "trajectory": 0,
+        "state": 0
+      },
+      "request_ms": {
+        "p50": 12.471,
+        "p95": 176.623
+      },
+      "model_turns": 20,
+      "model_request_ms": {
+        "p50": 3336.69,
+        "p95": 5264.494
+      },
+      "model_ms": {
+        "p50": 3289.586,
+        "p95": 4780.596
+      },
+      "judge": {
+        "rubric": "travel-zh-quality-v1",
+        "model": "qwen3.7-flash",
+        "selected": 14,
+        "calls": 14,
+        "not_reached": 0,
+        "rated": 14,
+        "errors": 0,
+        "passed_by_dimension": {
+          "relevant": 14,
+          "grounded": 12,
+          "complete": 8
+        },
+        "input_tokens": 6179,
+        "output_tokens": 336,
+        "estimated_cost_cny": "0.0015046"
+      }
+    },
+    "gained": 20,
+    "lost": 0,
+    "failures": [],
+    "judge_sample": [
+      {
+        "case": "independent_nodes_01",
+        "turn": 1,
+        "relevant": true,
+        "grounded": false,
+        "complete": false
+      },
+      {
+        "case": "forecast_short_02",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      },
+      {
+        "case": "weather_bill_02",
+        "turn": 1,
+        "relevant": true,
+        "grounded": false,
+        "complete": false
+      },
+      {
+        "case": "transfer_02",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "ask_activity_03",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "cap_fallback_04",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "optional_04",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "isolation_05",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "bare_other_06",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      },
+      {
+        "case": "ask_city_07",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "split_validity_08",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      },
+      {
+        "case": "citations_08",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "replay_08",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      },
+      {
+        "case": "temporary_override_09",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      }
+    ],
+    "local_score_count": 3782
+  },
+  "test": {
+    "sha256": "190297f3605089c6f7435fce37d6e04788655d598b203801e54b91888b578ea8",
+    "rules_only": {
+      "scenarios": 100,
+      "passed": 80,
+      "turns": 150,
+      "model_calls": 0,
+      "failure_counts": {
+        "unparsed": 20
+      },
+      "groups": {
+        "constraints": {
+          "passed": 10,
+          "total": 10
+        },
+        "dialogue": {
+          "passed": 20,
+          "total": 20
+        },
+        "memory": {
+          "passed": 10,
+          "total": 10
+        },
+        "multi": {
+          "passed": 10,
+          "total": 20
+        },
+        "policy": {
+          "passed": 10,
+          "total": 10
+        },
+        "reliability": {
+          "passed": 10,
+          "total": 10
+        },
+        "single": {
+          "passed": 10,
+          "total": 20
+        }
+      }
+    },
+    "with_fallback": {
+      "price_version": "bailian-beijing-flash-text-20261220",
+      "priced_calls": 21,
+      "unpriced_calls": 0,
+      "estimated_cost_cny": "0.0071124",
+      "scenarios": 100,
+      "passed": 97,
+      "task_pass_at_1": 0.97,
+      "turns": 150,
+      "expected_turns": 150,
+      "groups": {
+        "constraints": {
+          "passed": 10,
+          "total": 10
+        },
+        "dialogue": {
+          "passed": 20,
+          "total": 20
+        },
+        "memory": {
+          "passed": 10,
+          "total": 10
+        },
+        "multi": {
+          "passed": 20,
+          "total": 20
+        },
+        "policy": {
+          "passed": 10,
+          "total": 10
+        },
+        "reliability": {
+          "passed": 10,
+          "total": 10
+        },
+        "single": {
+          "passed": 17,
+          "total": 20
+        }
+      },
+      "failure_counts": {
+        "extraction_rejected": 3
+      },
+      "model_calls": 21,
+      "first_validations": 20,
+      "first_validation_passed": 16,
+      "first_rejections": {
+        "ungrounded": 3,
+        "schema": 1
+      },
+      "repairs": 1,
+      "repair_accepted": 1,
+      "usage_missing": 0,
+      "input_tokens": 28382,
+      "output_tokens": 1795,
+      "failed_cases": [
+        "informal_bill_01",
+        "informal_bill_02",
+        "informal_bill_07"
+      ],
+      "skill_calls": 177,
+      "failed_turns": {
+        "outcome": 3,
+        "trajectory": 3,
+        "state": 0
+      },
+      "request_ms": {
+        "p50": 12.465,
+        "p95": 5286.325
+      },
+      "model_turns": 20,
+      "model_request_ms": {
+        "p50": 4448.672,
+        "p95": 8257.855
+      },
+      "model_ms": {
+        "p50": 4388.884,
+        "p95": 7835.525
+      },
+      "judge": {
+        "rubric": "travel-zh-quality-v1",
+        "model": "qwen3.7-flash",
+        "selected": 14,
+        "calls": 14,
+        "not_reached": 0,
+        "rated": 14,
+        "errors": 0,
+        "passed_by_dimension": {
+          "relevant": 14,
+          "grounded": 13,
+          "complete": 10
+        },
+        "input_tokens": 7529,
+        "output_tokens": 336,
+        "estimated_cost_cny": "0.0017746"
+      }
+    },
+    "gained": 17,
+    "lost": 0,
+    "failures": [
+      {
+        "case": "informal_bill_01",
+        "group": "single",
+        "turn": 1,
+        "failure": "extraction_rejected",
+        "http": 422,
+        "first_rejection": "ungrounded",
+        "final_rejection": "ungrounded",
+        "field": "intents",
+        "checks": {
+          "outcome": [
+            "http"
+          ],
+          "trajectory": [
+            "skill_calls"
+          ]
+        }
+      },
+      {
+        "case": "informal_bill_02",
+        "group": "single",
+        "turn": 1,
+        "failure": "extraction_rejected",
+        "http": 422,
+        "first_rejection": "ungrounded",
+        "final_rejection": "ungrounded",
+        "field": "intents",
+        "checks": {
+          "outcome": [
+            "http"
+          ],
+          "trajectory": [
+            "skill_calls"
+          ]
+        }
+      },
+      {
+        "case": "informal_bill_07",
+        "group": "single",
+        "turn": 1,
+        "failure": "extraction_rejected",
+        "http": 422,
+        "first_rejection": "ungrounded",
+        "final_rejection": "ungrounded",
+        "field": "intents",
+        "checks": {
+          "outcome": [
+            "http"
+          ],
+          "trajectory": [
+            "skill_calls"
+          ]
+        }
+      }
+    ],
+    "judge_sample": [
+      {
+        "case": "outside_trip_01",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      },
+      {
+        "case": "three_cost_weather_02",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "rate_limit_02",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "informal_comparison_03",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "recent_choice_03",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "rate_limit_03",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "pair_no_quotes_05",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "recent_choice_05",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "compare_revision_06",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      },
+      {
+        "case": "two_policies_06",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "outside_trip_07",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "two_policies_08",
+        "turn": 1,
+        "relevant": true,
+        "grounded": true,
+        "complete": true
+      },
+      {
+        "case": "informal_bill_10",
+        "turn": 1,
+        "relevant": true,
+        "grounded": false,
+        "complete": false
+      },
+      {
+        "case": "compare_revision_10",
+        "turn": 2,
+        "relevant": true,
+        "grounded": true,
+        "complete": false
+      }
+    ],
+    "local_score_count": 1143
+  }
+}

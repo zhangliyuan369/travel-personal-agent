@@ -45,7 +45,7 @@ def split_request(
     for part in re.split(r"[,，;；。]", message):
         clause = part.strip().rstrip("？?")
         if re.fullmatch(
-            r"(?:酒店)?(?:还是)?按(?:照)?(?:我)?(?:之前|以前|历史|长期)(?:的)?偏好(?:选择)?",
+            r"(?:酒店)?(?:还是)?按(?:照)?(?:我的?)?(?:之前|以前|历史|长期)(?:的)?偏好(?:选择)?",
             clause,
         ):
             directive = HotelRequest(mode="saved")

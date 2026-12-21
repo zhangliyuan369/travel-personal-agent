@@ -18,7 +18,7 @@ def scores(report):
             }
             metrics["latency_ms"] = ("NUMERIC", row["latency_ms"])
             metrics["skill_calls"] = ("NUMERIC", sum(row["calls"].values()))
-            if report["suite"].startswith("travel-language-"):
+            if report["suite"].startswith(("travel-language-", "travel-stratified-")):
                 metrics["model_calls"] = ("NUMERIC", row["model_calls"])
                 if row.get("model_ms") is not None:
                     metrics["model_ms"] = ("NUMERIC", row["model_ms"])
@@ -33,6 +33,9 @@ def scores(report):
                 for key in ("input_tokens", "output_tokens"):
                     if row[key] is not None:
                         metrics[key] = ("NUMERIC", row[key])
+            if row.get("judge", {}).get("state") == "rated":
+                for key in ("relevant", "grounded", "complete"):
+                    metrics["judge_" + key] = ("BOOLEAN", int(row["judge"][key]))
             if row is case["turns"][-1]:
                 metrics["task_pass"] = ("BOOLEAN", int(case["passed"]))
             for metric, (kind, value) in metrics.items():
