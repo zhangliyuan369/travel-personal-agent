@@ -19,6 +19,14 @@ uv venv --python 3.12 "$tmp/venv"
 py="$tmp/venv/bin/python"
 uv pip install --python "$py" -e '.[dev,trace]'
 if (( ${#mode[@]} )); then
+    if [[ -z "$credential" && -r .env.cloud && ! -L .env.cloud ]]; then
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^JEVMODEL_API_KEY=(sk-[a-zA-Z0-9_.-]+)$ ]]; then
+                credential=${BASH_REMATCH[1]}
+            fi
+        done < .env.cloud
+        unset line
+    fi
     if [[ -z "$credential" && -t 0 ]]; then
         read -r -s -p 'JEVMODEL_API_KEY (hidden): ' credential
         printf '\n'

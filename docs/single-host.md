@@ -36,6 +36,8 @@ docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail
 
 ## 可选服务
 
+已启动单机服务且有 sudo 权限时，可运行 `python3 scripts/configure_cloud.py <Langfuse项目ID>`（将尖括号及其中的文字替换为实际 ID）。按提示分别输入千问、Langfuse 和 JevModel 密钥。脚本使用百炼北京地域的 qwen3.7-flash 和 Langfuse 美国区，保留其他配置，只更新 API 容器并查询本机健康状态。健康状态仅反映功能开关，外部服务需要另行验证。JevModel 密钥保存在 .env.cloud 中，仅供显式启动的 `bash scripts/jev_cloud.sh --live` 评测使用，环境变量优先。
+
 默认规则模式可直接查询示例政策、处理结构化差旅请求。启用千问时，使用云主机上的私有编辑器在 .env.cloud 中设置 TRAVEL_MODEL、TRAVEL_MODEL_KEY 和对应地域的 TRAVEL_MODEL_URL。启用上报时设置 TRAVEL_TRACING=1、LANGFUSE_BASE_URL、LANGFUSE_PROJECT_ID 和 LANGFUSE_SECRET_KEY。保存后再次执行 `bash scripts/deploy.sh up`。使用新生成的凭据，避免沿用曾公开过的密钥。
 
 [Jev 影子实验](cloud-and-jev.md)使用单独的云端脚本和密钥。它仅发送冻结的合成问题。需要 uv 和能访问服务商的网络。JevModel 密钥不会注入常驻服务。
