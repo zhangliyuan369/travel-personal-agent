@@ -176,3 +176,26 @@ def test_html_403_stops_before_second_request_and_omits_page_content():
     assert summary["first_error"] == "http_403_html"
     assert (summary["calls"], summary["valid"], summary["not_run"]) == (1, 0, 1)
     assert "untrusted-content" not in json.dumps(report)
+
+
+def test_progress_counts_pilot_once_and_reports_stop(monkeypatch, capsys):
+    cases = jev.samples("dev")[0][:12]
+    monkeypatch.setattr(jev, "rules", lambda _: [B])
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        if len(calls) == 11:
+            return httpx.Response(401, text="untrusted-content")
+        return httpx.Response(200, json=decision(B))
+
+    report = jev.compare(
+        cases, key="private-fixture", transport=httpx.MockTransport(handle), progress=True
+    )
+    assert len(calls) == report["summary"]["jev"]["calls"] == 11
+    assert report["summary"]["jev"]["not_run"] == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "JevModel 1/12 valid",
+        "JevModel 10/12 valid",
+        "JevModel 11/12 http_401",
+    ]

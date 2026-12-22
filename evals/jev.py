@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -126,11 +127,11 @@ def rules(message):
             return sorted(r.json()["intents"])
 
 
-def compare(cases, *, key=None, transport=None, provider=DEFAULT_PROVIDER):
+def compare(cases, *, key=None, transport=None, provider=DEFAULT_PROVIDER, progress=False):
     rows = []
     stop = False
     with httpx.Client(transport=transport) as client:
-        for case in cases:
+        for index, case in enumerate(cases, 1):
             turn = case.turns[0]
             expected = sorted(turn.calls)
             baseline = rules(turn.request)
@@ -150,6 +151,11 @@ def compare(cases, *, key=None, transport=None, provider=DEFAULT_PROVIDER):
                     stop = True
                 else:
                     row["jev_exact"] = result["intents"] == expected
+                if progress and (stop or index in (1, len(cases)) or index % 10 == 0):
+                    status = result.get("error", "valid")
+                    print(
+                        f"JevModel {index}/{len(cases)} {status}", file=sys.stderr, flush=True
+                    )
             rows.append(row)
     summary = {
         "cases": len(rows),
@@ -184,6 +190,7 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--provider", choices=PROVIDERS, default=DEFAULT_PROVIDER)
     parser.add_argument("--live", action="store_true", help="Make billable Jev calls")
+    parser.add_argument("--progress", action="store_true", help="Show request counts on stderr")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     key_name = PROVIDERS[args.provider][1]
@@ -193,7 +200,9 @@ def main():
     cases, digest = samples(args.split)
     if args.limit is not None and not 1 <= args.limit <= len(cases):
         parser.error(f"--limit must be between 1 and {len(cases)}")
-    report = compare(cases[: args.limit], key=key, provider=args.provider)
+    report = compare(
+        cases[: args.limit], key=key, provider=args.provider, progress=args.progress
+    )
     report.update(
         provider=args.provider if key else None,
         split=args.split,
