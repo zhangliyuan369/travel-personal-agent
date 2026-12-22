@@ -12,13 +12,17 @@ if [[ ${1:-} == --candidate ]]; then
     echo "Evaluating local candidate $(git rev-parse --short HEAD) without redeploying"
 fi
 before=
-if [[ ${1:-} == --before && $# -ge 2 ]]; then
+selection=
+if [[ ${1:-} == --stability && $# -ge 2 ]]; then
+    selection=$(python3 scripts/v2_review.py "$2" --select-failures)
+    shift 2
+elif [[ ${1:-} == --before && $# -ge 2 ]]; then
     before=$2
     python3 scripts/v2_review.py "$before" > /dev/null
     shift 2
 fi
 if (( $# > 1 )) || [[ ${1:-} != "" && ${1:-} != --llm ]]; then
-    echo "Usage: bash scripts/v2_cloud.sh [--candidate] [--before DEV_REPORT] [--llm]" >&2
+    echo "Usage: bash scripts/v2_cloud.sh [--candidate] [--before DEV_REPORT | --stability DEV_REPORT] [--llm]" >&2
     exit 2
 fi
 image=$(sudo docker inspect --type container --format '{{.Image}}' travel-agent-api-1)
@@ -47,7 +51,13 @@ if [[ ${1:-} == --llm ]]; then
 fi
 mkdir -p var/evals
 out=$(mktemp -d var/evals/v2-dev.XXXXXXXX)
-echo "V2 dev: 300 scenarios. Report: $out/dev.json"
+if [[ -n "$selection" ]]; then
+    printf '%s\n' "$selection" > "$out/selection.json"
+    args+=(--stability)
+    echo "V2 dev: 3 runs per selected failure. Report: $out/stability.json"
+else
+    echo "V2 dev: 300 scenarios. Report: $out/dev.json"
+fi
 status=0
 printf '%s\n' "$key" | sudo docker run --rm -i --pull=never "${network[@]}" "${candidate[@]}" \
     --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m \
@@ -64,10 +74,17 @@ if os.getenv("PYTHONPATH")=="/candidate":
 if "--llm" in sys.argv:
     os.environ.update(TRAVEL_MODEL="qwen3.7-flash", TRAVEL_MODEL_KEY=sys.stdin.readline().strip(),
                       TRAVEL_MODEL_URL="https://dashscope.aliyuncs.com/compatible-mode/v1")
+if "--stability" in sys.argv:
+    from pathlib import Path
+    from evals.v2_stability import main as check_stability
+    raise SystemExit(check_stability(Path("/reports"), use_model="--llm" in sys.argv))
 raise SystemExit(main())
 ' --suite v2 --split dev --workers 2 "${args[@]}" --report /reports/dev.json > "$out/summary.log" || status=$?
 unset key
-if [[ -s "$out/dev.json" ]]; then
+if [[ -n "$selection" && -s "$out/stability.json" ]]; then
+    cat "$out/stability.json"
+    echo
+elif [[ -s "$out/dev.json" ]]; then
     python3 - "$out/dev.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:

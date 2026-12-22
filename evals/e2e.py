@@ -139,6 +139,14 @@ def grade(turn: Turn, response, spans, previous, mode):
                         if a.name == "skill." + parent and b.name == "skill." + step["skill"]
                     ):
                         trajectory.append("dependency_order")
+    if "missing" in outcome:
+        # Explain slot mismatches without exporting hotel names or user-provided values.
+        expected_gaps = set(turn.expected["missing"])
+        actual_gaps = set(data.get("missing") or [])
+        metrics["missing_diff"] = (
+            f"omitted={len(expected_gaps - actual_gaps)},extra={len(actual_gaps - expected_gaps)},"
+            f"generic_quotes={int('comparison_quotes' in actual_gaps)}"
+        )
     return {
         **metrics,
         "trace_id": trace_id,
