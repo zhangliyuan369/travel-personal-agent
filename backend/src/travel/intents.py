@@ -452,9 +452,9 @@ def _validate_output(raw: dict, message: str, active: tuple[Intent, ...]) -> Pat
         patch.city = None
     weather, compare, cost = _intent_evidence(message, patch)
     if "weather_query" in patch.intents and not weather:
-        raise Rejected("ungrounded", "intents")
+        raise Rejected("ungrounded", "intents.weather_query")
     if "trip_compare" in patch.intents and not compare:
-        raise Rejected("ungrounded", "intents")
+        raise Rejected("ungrounded", "intents.trip_compare")
     if WEATHER.search(message) and "weather_query" not in patch.intents:
         raise Rejected("missing_weather", "intents")
     if COMPARE.search(message) and "trip_compare" not in patch.intents:

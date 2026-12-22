@@ -52,3 +52,11 @@ def test_additional_cost_task_requires_evidence():
 def test_weak_price_hint_cannot_remove_single_hotel_budget():
     message = "酒店房价低，住两晚能剩多少钱"
     assert _validate_output({"intents": [B]}, message, ()).intents == [B]
+
+
+@pytest.mark.parametrize("label", [W, C])
+def test_extra_task_diagnostic_only_names_the_rejected_intent(label):
+    with pytest.raises(Rejected) as error:
+        _validate_output({"intents": [B, label]}, "核算总费用，云海每晚380元", ())
+    assert error.value.reason == "ungrounded"
+    assert error.value.field == f"intents.{label}"

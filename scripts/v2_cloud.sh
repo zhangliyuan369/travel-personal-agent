@@ -11,8 +11,14 @@ if [[ ${1:-} == --candidate ]]; then
     shift
     echo "Evaluating local candidate $(git rev-parse --short HEAD) without redeploying"
 fi
+before=
+if [[ ${1:-} == --before && $# -ge 2 ]]; then
+    before=$2
+    python3 scripts/v2_review.py "$before" > /dev/null
+    shift 2
+fi
 if (( $# > 1 )) || [[ ${1:-} != "" && ${1:-} != --llm ]]; then
-    echo "Usage: bash scripts/v2_cloud.sh [--candidate] [--llm]" >&2
+    echo "Usage: bash scripts/v2_cloud.sh [--candidate] [--before DEV_REPORT] [--llm]" >&2
     exit 2
 fi
 image=$(sudo docker inspect --type container --format '{{.Image}}' travel-agent-api-1)
@@ -72,6 +78,9 @@ print(json.dumps({key:summary[key] for key in (
     "model_turns","repairs","request_ms","model_request_ms","estimated_cost_cny"
 )},indent=2))
 PY
+    if [[ -n "$before" ]]; then
+        python3 scripts/v2_review.py "$out/dev.json" --before "$before"
+    fi
 else
     echo "Evaluation did not produce a report" >&2
     exit 2
