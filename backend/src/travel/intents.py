@@ -307,6 +307,18 @@ nightly_cap 是每晚住宿标准。不得根据天数推算晚数，不能将�
 “整趟最多花800元”提取 {"intents":["budget_estimate"],"budget":{"limit":800}}。"""
 
 
+def _standalone_quote(part: str) -> Hotel | None:
+    match = re.fullmatch(
+        r"(?:酒店)?([一-龥A-Za-z0-9·]{1,20})每晚([0-9]{1,10}(?:\.[0-9]{1,2})?)元?",
+        part.strip(),
+    )
+    if not match or re.search(
+        r"标准|上限|预算|住宿|房费|房价|限额|补贴|不超过|最多|我|住|酒店$", match[1]
+    ):
+        return None
+    return Hotel(name=match[1], nightly=match[2])
+
+
 def _restore_quotes(patch: Patch, message: str) -> None:
     """Keep unambiguous, standalone quote clauses even when the model omits one."""
     if not {"budget_estimate", "trip_compare"}.intersection(patch.intents) and not patch.budget:
@@ -314,15 +326,9 @@ def _restore_quotes(patch: Patch, message: str) -> None:
     budget = patch.budget or Budget()
     quotes = {h.name: h for h in budget.hotels or []}
     for part in re.split(r"[,，。;；、？?]", message):
-        match = re.fullmatch(
-            r"(?:酒店)?([一-龥A-Za-z0-9·]{1,20})每晚([0-9]{1,10}(?:\.[0-9]{1,2})?)元?",
-            part.strip(),
-        )
-        if not match or re.search(
-            r"标准|上限|预算|住宿|房费|房价|限额|补贴|不超过|最多|我|住|酒店$", match[1]
-        ):
+        quote = _standalone_quote(part)
+        if not quote:
             continue
-        quote = Hotel(name=match[1], nightly=match[2])
         if quote.name in quotes and quotes[quote.name] != quote:
             raise UnsupportedInput()
         quotes[quote.name] = quote
@@ -330,6 +336,65 @@ def _restore_quotes(patch: Patch, message: str) -> None:
         patch.budget = Budget.model_validate(
             {**budget.model_dump(), "hotels": list(quotes.values())}
         )
+
+
+def _single_bill(message: str) -> Budget | None:
+    """Independent evidence for one itemized quote. Never overwrite a model value."""
+    facts = []
+    try:
+        for part in re.split(r"[,，。;；、？?]", message):
+            part = part.strip()
+            if not re.search(r"\d", part):
+                continue
+            if "每晚" in part:
+                quote = _standalone_quote(part)
+                if not quote:
+                    return None
+                part = f"酒店{quote.name}每晚{quote.nightly:f}元"
+            facts.append(part)
+        if not facts:
+            return None
+        bill = parse_explicit("，".join(facts))
+        if (
+            not bill
+            or bill.limit is None
+            or bill.other_total is None
+            or len(bill.hotels or []) != 1
+        ):
+            return None
+        check_budget_source(bill, message)
+        return Budget.model_validate(bill.model_dump(exclude_none=True))
+    except (UnsupportedInput, ValidationError):
+        return None
+
+
+def _restore_pair(patch: Patch, message: str) -> None:
+    """Recover a named pair only when a single supplied quote anchors the question."""
+    if "trip_compare" not in patch.intents or not patch.budget:
+        return
+    quotes = patch.budget.hotels
+    if not quotes or len(quotes) != 1 or len(patch.hotel_names or []) >= 2:
+        return
+    quoted = quotes[0].name
+    pairs = []
+    for clause in re.split(r"[,，。;；、？?]", message):
+        match = re.fullmatch(
+            r"(?:想知道|请问|帮我看看)?([一-龥A-Za-z0-9·]{1,20}?)(?:和|与)"
+            r"([一-龥A-Za-z0-9·]{1,20}?)(?:谁|哪家)(?:更|最)?(?:便宜|划算|省钱|性价比高)",
+            clause.strip(),
+        )
+        if match:
+            pairs.append(match.groups())
+    if len(pairs) != 1 or quoted not in pairs[0] or len(set(pairs[0])) != 2:
+        return
+    if any(
+        re.search(r"和|与|其他|另一家|别家|哪家|那家|这家|它们|其余", name)
+        for name in pairs[0]
+        if name != quoted
+    ):
+        return
+    if set(patch.hotel_names or []).issubset(pairs[0]):
+        patch.hotel_names = list(pairs[0])
 
 
 MODEL_INTENTS = {"weather_query", "budget_estimate", "trip_compare"}
@@ -448,6 +513,7 @@ def _validate_output(raw: dict, message: str, active: tuple[Intent, ...]) -> Pat
         raise Rejected("ungrounded", "budget") from exc
 
     _restore_duration(patch, message)
+    _restore_pair(patch, message)
     if patch.city and GENERIC_CITY.fullmatch(patch.city):
         patch.city = None
     weather, compare, cost = _intent_evidence(message, patch)
@@ -496,6 +562,7 @@ async def extract_patch(
     if not isinstance(extractor, AgentScopeExtractor):
         raise UnsupportedInput()
     prompt = _prompt(active, missing)
+    repair_bill = None
     async with asyncio.timeout(25):
         for attempt in (1, 2):
             try:
@@ -510,6 +577,8 @@ async def extract_patch(
                 metadata(span, attempt=attempt)
                 try:
                     patch = _validate_output(raw, message, active)
+                    if repair_bill is not None and patch.budget != repair_bill:
+                        raise Rejected("ungrounded", "budget")
                 except ValidationError as exc:
                     loc = exc.errors(include_input=False)[0]["loc"]
                     field = next(
@@ -526,7 +595,21 @@ async def extract_patch(
                 else:
                     metadata(span, result="accepted")
                     return patch, "agentscope"
-                repair = attempt == 1 and rejection.reason in HINTS
+                hint = HINTS.get(rejection.reason)
+                if (
+                    attempt == 1
+                    and rejection.reason == "ungrounded"
+                    and rejection.field in {"budget", "intents.trip_compare"}
+                    and not active
+                    and not missing
+                ):
+                    repair_bill = _single_bill(message)
+                    if repair_bill is not None:
+                        hint = (
+                            "逐项核对原文总预算、非住宿合计、酒店名、每晚报价和晚数。"
+                            "未给晚数时省略。单个报价不能作为比价请求的依据。保留其他明确需求。"
+                        )
+                repair = attempt == 1 and hint is not None
                 metadata(
                     span,
                     result="repair" if repair else "rejected",
@@ -535,5 +618,5 @@ async def extract_patch(
                 )
                 if not repair:
                     raise rejection
-                prompt += f"\n上次校验失败（{rejection.reason}, {rejection.field}）。{HINTS[rejection.reason]}重新提取完整结果。"
+                prompt += f"\n上次校验失败（{rejection.reason}, {rejection.field}）。{hint}重新提取完整结果。"
     raise UnsupportedInput()
