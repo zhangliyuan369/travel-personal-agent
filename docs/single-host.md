@@ -42,6 +42,20 @@ docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail
 
 [Jev 影子实验](cloud-and-jev.md)使用单独的云端脚本和密钥。它仅发送冻结的合成问题。需要 uv 和能访问服务商的网络。JevModel 密钥不会注入常驻服务。
 
+## 核验千问和 Langfuse
+
+在部署目录执行以下命令。它借用已运行的 API 容器读取配置，提交一条虚构预算，最多调用一次模型，成功后本机 SQLite 将保留一条测试回执。脚本校验亚朵两晚住宿 960 元、总支出 2460 元、结余 540 元，并按本次 Trace ID 从 Langfuse 查询模型节点。查询最多进行五次，不触发 Jev 评测。
+
+```bash
+sudo docker exec -i travel-agent-api-1 python - < scripts/verify_cloud.py
+```
+
+若平台暂未显示完整记录，把下面的 TRACE_ID 替换为刚才输出的 32 位标识，仅重查追踪。重新执行上一条命令会产生新的预算请求。
+
+```bash
+sudo docker exec -i travel-agent-api-1 python - TRACE_ID < scripts/verify_cloud.py
+```
+
 ## 状态与维护
 
 | 数据 | 位置 | 恢复方式 |

@@ -35,7 +35,7 @@ class Sink(BaseHTTPRequestHandler):
                                 "name": span.name,
                             }
                         )
-                        if span.name == "plan.model":
+                        if span.name in {"plan.model", "budget.model"}:
                             attrs = {a.key: a.value for a in span.attributes}
                             srv.observations[-1].update(
                                 type=attrs["langfuse.observation.type"].string_value.upper(),
