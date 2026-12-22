@@ -51,3 +51,71 @@ def test_cloud_verify(monkeypatch, tmp_path):
         sink.code = 401
         with pytest.raises(SystemExit, match="HTTP 401"):
             verify_cloud.verify(trace)
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [
+        (200, "提取通过"),
+        (401, "InvalidApiKey"),
+        (403, "PermissionDeniedError"),
+        (429, "RateLimitError"),
+        (307, "HTTP 307"),
+        (0, "ConnectError"),
+        (201, "提取未通过"),
+    ],
+)
+def test_probe(monkeypatch, capsys, status, expected):
+    pytest.importorskip("agentscope")
+    import httpx2 as httpx
+    from openai import DefaultAsyncHttpxClient
+    from test_model import completion
+
+    calls = []
+    monkeypatch.setattr(verify_cloud, "ENDPOINT", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("TRAVEL_MODEL", "qwen3.7-flash")
+    monkeypatch.setenv("TRAVEL_MODEL_URL", verify_cloud.ENDPOINT)
+    monkeypatch.setenv("TRAVEL_MODEL_KEY", "private-fixture-key")
+    monkeypatch.setattr(verify_cloud.sys, "argv", ["verify_cloud.py", "--diagnose"])
+
+    async def fake(self, request):
+        calls.append(str(request.url))
+        if status == 0:
+            raise httpx.ConnectError("private-fixture-network", request=request)
+        if status in (200, 201):
+            data = completion(
+                {
+                    "limit": 3000,
+                    "nights": 2,
+                    "other_total": 1500,
+                    "hotels": [{"name": "亚朵", "nightly": 480}],
+                }
+                if status == 200
+                else {"limit": 999}
+            ).model_dump()
+            return httpx.Response(200, json=data, request=request)
+        return httpx.Response(
+            status,
+            request=request,
+            headers={"location": "https://example.invalid"},
+            json={
+                "error": {
+                    "code": "InvalidApiKey" if status == 401 else "private-fixture-key",
+                    "message": "private-fixture-detail",
+                }
+            },
+        )
+
+    monkeypatch.setattr(DefaultAsyncHttpxClient, "_send_single_request", fake)
+    if status == 200:
+        verify_cloud.main()
+        reason = ""
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            verify_cloud.main()
+        reason = str(stopped.value)
+    output = capsys.readouterr()
+    text = output.out + output.err + reason
+    assert "private-fixture" not in text
+    assert calls == [verify_cloud.ENDPOINT + "/chat/completions"]
+    assert expected in text

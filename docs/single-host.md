@@ -56,6 +56,16 @@ sudo docker exec -i travel-agent-api-1 python - < scripts/verify_cloud.py
 sudo docker exec -i travel-agent-api-1 python - TRACE_ID < scripts/verify_cloud.py
 ```
 
+### 预算请求返回 502 时
+
+在同一容器的独立进程中运行以下命令。它仅支持单机脚本配置的百炼北京 qwen3.7-flash，使用相同的 AgentScope 提取器和样例，最多发出一次可能计费的新请求。它不会重启服务、写入回执或上报追踪。输出仅包含上游 HTTP 状态、已知错误码、异常类型和提取检查结果。诊断使用 SDK 内部的 HTTP 客户端钩子，升级 SDK 后需复测。
+
+```bash
+sudo docker exec -i travel-agent-api-1 python - --diagnose < scripts/verify_cloud.py
+```
+
+若百炼返回 200 但字段检查失败，检查结构化输出、字段来源校验和 SDK 版本。若提取通过，重新执行完整核验，确认常驻进程及 Langfuse 的状态。本次诊断无法还原先前失败请求的上游响应。
+
 ## 状态与维护
 
 | 数据 | 位置 | 恢复方式 |

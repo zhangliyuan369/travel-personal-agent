@@ -1,19 +1,110 @@
 """Run inside the API container. One synthetic turn, or read back an existing trace."""
 
+import asyncio
+import logging
 import os
 import re
 import sys
 import time
+from contextlib import redirect_stderr, redirect_stdout
 from uuid import uuid4
 
 import httpx
-from travel.extraction import parse_explicit
+from travel.extraction import AgentScopeExtractor, parse_explicit
 from travel.runs import Receipt
-from travel.telemetry import langfuse_target
+from travel.telemetry import Telemetry, langfuse_target
+from travel.usage import ENDPOINT
 
 MESSAGE = (
     "帮我算算这趟还剩多少钱？总预算3000元，准备住2晚，亚朵每晚480元，非住宿费用合计1500元。"
 )
+
+
+async def diagnose(result):
+    """Probe the same extraction path in this process, without storage or OTLP."""
+    model = os.environ["TRAVEL_MODEL"]
+    key = os.environ["TRAVEL_MODEL_KEY"].strip()
+    url = os.environ["TRAVEL_MODEL_URL"].rstrip("/")
+    if url != ENDPOINT or model != "qwen3.7-flash" or not key or key.startswith("sk-lf-"):
+        raise SystemExit("当前配置不符合百炼北京 qwen3.7-flash 诊断条件，未发出请求。")
+
+    async def guard(request):
+        if result["attempted"] or str(request.url) != ENDPOINT + "/chat/completions":
+            raise RuntimeError("Unexpected model request")
+        result["attempted"] = True
+
+    async def observe(response):
+        result["http"] = response.status_code
+        if response.is_error:
+            await response.aread()
+            try:
+                code = response.json()["error"]["code"]
+            except (ValueError, KeyError, TypeError):
+                return
+            # Do not echo arbitrary strings, provider messages or request IDs.
+            if isinstance(code, str) and code.lower() in {
+                "invalidapikey",
+                "invalid_api_key",
+                "accessdenied",
+                "access_denied",
+                "modelnotfound",
+                "model_not_found",
+                "invalidparameter",
+                "invalid_parameter",
+                "invalid_request_error",
+                "insufficient_quota",
+                "arrearage",
+                "allocationquota.freetieronly",
+                "throttling",
+                "rate_limit_exceeded",
+                "datainspectionfailed",
+                "invalidinput",
+            }:
+                result["code"] = code
+
+    extractor = AgentScopeExtractor(model, key, url)
+    try:
+        # Only the fresh diagnostic client's HTTP hooks are modified.
+        transport = extractor.model.client._client
+        transport.follow_redirects = False
+        transport.event_hooks["request"].append(guard)
+        transport.event_hooks["response"].append(observe)
+        async with asyncio.timeout(25):
+            change = await extractor.extract(MESSAGE, Telemetry())
+        hotels = [(h.name, h.nightly) for h in change.hotels or []]
+        result["match"] = (change.limit, change.nights, change.other_total, hotels) == (
+            3000,
+            2,
+            1500,
+            [("亚朵", 480)],
+        )
+    finally:
+        await extractor.close()
+
+
+def report_probe():
+    result = {"attempted": False}
+    previous = logging.root.manager.disable
+    try:
+        logging.disable(logging.CRITICAL)
+        with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+            asyncio.run(diagnose(result))
+    except Exception as exc:  # noqa: BLE001 - never expose SDK messages in this CLI
+        chain = []
+        while exc is not None and len(chain) < 5:
+            chain.append(type(exc).__name__)
+            exc = exc.__cause__ or exc.__context__
+        result["errors"] = chain
+    finally:
+        logging.disable(previous)
+    print("百炼 HTTP", result.get("http", "无响应" if result["attempted"] else "未发出"))
+    if "code" in result:
+        print("错误码", result["code"])
+    if "errors" in result:
+        print("异常类型", " / ".join(result["errors"]))
+    if not result.get("match") or result.get("http") != 200 or "errors" in result:
+        raise SystemExit("AgentScope 预算提取未通过。")
+    print("AgentScope 预算提取通过。")
 
 
 def submit(client):
@@ -30,6 +121,11 @@ def submit(client):
     )
     print("API HTTP", response.status_code)
     if response.status_code != 200:
+        trace = response.headers.get("X-Trace-Id", "")
+        if re.fullmatch("[0-9a-f]{32}", trace):
+            print("Trace ID", trace)
+        if response.status_code == 502:
+            raise SystemExit("预算提取失败，可用 --diagnose 单独检查千问。")
         raise SystemExit("预算请求失败，请检查 API 与模型配置。")
     receipt = Receipt.model_validate_json(response.content)
     if receipt.status != "SUCCEEDED" or len(receipt.options) != 1:
@@ -78,13 +174,15 @@ def verify(trace):
 
 
 def main():
+    if sys.argv[1:] == ["--diagnose"]:
+        return report_probe()
     if len(sys.argv) == 2:
         trace = sys.argv[1]
     elif len(sys.argv) == 1:
         with httpx.Client(base_url="http://127.0.0.1:8000", timeout=35, trust_env=False) as api:
             trace = submit(api)
     else:
-        raise SystemExit("只接受一个可选的 Trace ID。")
+        raise SystemExit("可选参数为 Trace ID 或 --diagnose。")
     verify(trace)
 
 
