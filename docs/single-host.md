@@ -42,6 +42,16 @@ docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail
 
 [Jev 影子实验](cloud-and-jev.md)使用单独的云端脚本和密钥。它仅发送冻结的合成问题。需要 uv 和能访问服务商的网络。JevModel 密钥不会注入常驻服务。
 
+### 单独更换千问密钥
+
+已按上文配置且服务正在运行时，若百炼返回 401 invalid_api_key，请在[华北2（北京）](https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key)创建新的通用 API Key，在部署目录执行以下命令。按提示在终端中粘贴一次新密钥。
+
+```bash
+python3 scripts/configure_cloud.py --qwen-only
+```
+
+脚本先在 API 容器的临时进程中检测新密钥。提取失败时原配置和服务不变。通过后只替换 .env.cloud 中的 TRAVEL_MODEL_KEY，更新 API 容器并执行下文的完整核验。全程最多两次模型调用，可能计费。完整核验失败时保留已通过预检的新密钥。若仅 Langfuse 数据尚不可见，按下文用 Trace ID 重查。
+
 ## 核验千问和 Langfuse
 
 在部署目录执行以下命令。它借用已运行的 API 容器读取配置，提交一条虚构预算，最多调用一次模型，成功后本机 SQLite 将保留一条测试回执。脚本校验亚朵两晚住宿 960 元、总支出 2460 元、结余 540 元，并按本次 Trace ID 从 Langfuse 查询模型节点。查询最多进行五次，不触发 Jev 评测。
