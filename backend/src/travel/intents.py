@@ -207,7 +207,8 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
         elif match := re.fullmatch(rf"(?:住|住宿)({COUNT})晚", clause):
             put(costs, "nights", _number(match[1]))
         elif re.fullmatch(
-            r"(?:请|帮我|帮忙|顺便|再)?(?:查询|看看|查一下|查查|查)?(?:当地|那边|最近)?"
+            r"(?:请|帮我|帮忙|顺便|再)?(?:查询|看看|查一下|查查|查|给我(?:一份)?)?"
+            r"(?:当地|那边|最近|目的地|出差地|出差城市|目的城市)?(?:的)?"
             r"(?:天气(?:预报|怎么样|如何)?|(?:会不会|会|是否会)?下雨吗?|需要带伞吗?|气温如何)",
             clause,
         ):
@@ -216,7 +217,7 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             intents.append("weather_query")
             put(fields, "departure", match[1])
         elif match := re.fullmatch(
-            rf"(?:帮我|请)?(?:查询|查一下|查查|查)?({CITY}?)?({DATE})(?:的)?天气(?:预报|怎么样|如何)?",
+            rf"(?:帮我|请)?(?:查询|查一下|查查|查|给我(?:一份)?)?({CITY}?)?({DATE})(?:的)?天气(?:预报|怎么样|如何)?",
             clause,
         ):
             intents.append("weather_query")
@@ -224,7 +225,7 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
                 put(fields, "city", match[1])
             put(fields, "departure", match[2])
         elif match := re.fullmatch(
-            rf"(?:帮我|请)?(?:查询|查一下|查查|查)?({DATE})?({CITY}?)(?:的)?天气(?:预报|怎么样|如何)?",
+            rf"(?:帮我|请)?(?:查询|查一下|查查|查|给我(?:一份)?)?({DATE})?({CITY}?)(?:的)?天气(?:预报|怎么样|如何)?",
             clause,
         ):
             intents.append("weather_query")
@@ -232,7 +233,7 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
                 put(fields, "departure", match[1])
             put(fields, "city", match[2])
         elif match := re.fullmatch(
-            r"(?:帮我)?(?:比较|对比)(?:一下)?(.{1,30}?)(?:和|与)(.{1,30}?)(?:的)?(?:住宿费用|住宿费|房价|价格|酒店)?",
+            r"(?:帮我)?(?:比较|对比)(?:一下)?(.{1,30}?)(?:和|与)(.{1,30}?)(?:的)?(?:住宿费用|住宿费|房价|价格|(?:这?两家)?酒店)?",
             clause,
         ):
             intents.append("trip_compare")
@@ -294,6 +295,8 @@ PROMPT = """调用 GenerateStructuredOutput 提取本轮差旅需求，不执行
 intents 可以包含多个意图。天气、气温、降雨选择 weather_query；预算、总费用选择
 budget_estimate；多家酒店比价选择 trip_compare。无法识别则 intents 为空数组。
 只抄写原文明确给出的字段，未提及就省略，不填默认值、不补零。
+询问室外冷热、雨具需求和降水属于天气。目的地、当地、那边不填为城市名。询问价差或挑低价属于比价。
+一家酒店的结余、总价或是否超支只选 budget_estimate，不要仅因出现酒店就选择比价。
 city 是目的城市，origin 是出发城市，region 是省州，departure 是出发日期原文，
 days 是出行天数。hotel_names 仅用于比价。budget.limit 是总预算，nights 是明确的住宿晚数，
 other_total 是所有非住宿费用合计，hotels 是含 name 与 nightly 的酒店报价列表，
@@ -348,6 +351,32 @@ COMPARE = re.compile(
 COST = re.compile(
     r"核算|估算|估一下|总费用|总开销|结余|超预算|够不够|够用|控制在|算算|费用估计"
 )
+# Secondary evidence may support a proposed label but must not force a tool call.
+# For ambiguous phrases, require a location or independent hotel evidence.
+RAIN = re.compile(r"(?:落|飘|阵)雨|降水|气象|(?:要|用|带|备)(?:带)?(?:雨具|伞)|出门.{0,5}防雨")
+TEMPERATURE = re.compile(r"冷不冷|热不热|冷热情况|多少度|天儿(?:如何|怎么样)")
+PRICE = re.compile(
+    r"比价|比比|价差|差价|排个价|(?:房价|房费|报价).{0,5}(?:比较|差多少|低)"
+    r"|(?:哪|谁|挑|两家|两种|各家).{0,12}(?:省|便宜|划算|低价|价低|更低)|比较(?:一下|下)?两家"
+)
+TOTAL = re.compile(
+    r"总(?:花销|支出)|(?:每家|各自|分别)总计|(?:各自|分别|每家).{0,6}(?:余额|合计)|预算(?:能否|能不能)覆盖"
+)
+GENERIC_CITY = re.compile(r"(?:目的地|目的城市|当地|那边|出差地|出差城市)")
+
+
+def _intent_evidence(message: str, patch: Patch) -> tuple[bool, bool, bool]:
+    weather = bool(WEATHER.search(message) or RAIN.search(message))
+    if patch.city and not re.search(r"空调|水温|体温|室温|酒精|房间", message):
+        weather |= bool(TEMPERATURE.search(message))
+    quotes = patch.budget.hotels if patch.budget else None
+    alternatives = len(quotes or []) >= 2 or len(patch.hotel_names or []) >= 2
+    lodging = alternatives or bool(re.search(r"酒店|房费|房价|住宿|每晚", message))
+    comparison = bool(COMPARE.search(message) or (lodging and PRICE.search(message)))
+    total = bool(COST.search(message) or TOTAL.search(message))
+    return weather, comparison, total
+
+
 HINTS = {
     "schema": "严格按工具字段名、类型和取值范围返回完整对象。",
     "unsupported_nights": "晚数缺乏明确依据。只提到天数时保留 days 并省略 nights。",
@@ -419,20 +448,24 @@ def _validate_output(raw: dict, message: str, active: tuple[Intent, ...]) -> Pat
         raise Rejected("ungrounded", "budget") from exc
 
     _restore_duration(patch, message)
-    weather = WEATHER.search(message)
-    compare = COMPARE.search(message)
-    cost = COST.search(message)
+    if patch.city and GENERIC_CITY.fullmatch(patch.city):
+        patch.city = None
+    weather, compare, cost = _intent_evidence(message, patch)
     if "weather_query" in patch.intents and not weather:
         raise Rejected("ungrounded", "intents")
     if "trip_compare" in patch.intents and not compare:
         raise Rejected("ungrounded", "intents")
-    if weather and "weather_query" not in patch.intents:
+    if WEATHER.search(message) and "weather_query" not in patch.intents:
         raise Rejected("missing_weather", "intents")
-    if compare and "trip_compare" not in patch.intents:
+    if COMPARE.search(message) and "trip_compare" not in patch.intents:
         raise Rejected("missing_compare", "intents")
-    if cost and "budget_estimate" not in patch.intents and "budget_estimate" not in active:
+    if (
+        COST.search(message)
+        and "budget_estimate" not in patch.intents
+        and "budget_estimate" not in active
+    ):
         raise Rejected("missing_budget", "intents")
-    if (compare or "trip_compare" in active) and not cost:
+    if ("trip_compare" in patch.intents or "trip_compare" in active) and not cost:
         # A spending cap constrains a comparison, it does not request another task.
         patch.intents = [i for i in patch.intents if i != "budget_estimate"]
     if re.search(r"(?:总?预算(?:为|是|改为)?|控制在|最多花)\s*\d+", message) and (

@@ -4,8 +4,15 @@ set -euo pipefail
 set +x
 umask 077
 cd "$(dirname "$0")/.."
+candidate=()
+if [[ ${1:-} == --candidate ]]; then
+    [[ -f backend/src/travel/intents.py ]] || exit 2
+    candidate=(--mount "type=bind,src=$PWD/backend/src/travel,dst=/candidate/travel,readonly" --env PYTHONPATH=/candidate)
+    shift
+    echo "Evaluating local candidate $(git rev-parse --short HEAD) without redeploying"
+fi
 if (( $# > 1 )) || [[ ${1:-} != "" && ${1:-} != --llm ]]; then
-    echo "Usage: bash scripts/v2_cloud.sh [--llm]" >&2
+    echo "Usage: bash scripts/v2_cloud.sh [--candidate] [--llm]" >&2
     exit 2
 fi
 image=$(sudo docker inspect --type container --format '{{.Image}}' travel-agent-api-1)
@@ -36,7 +43,7 @@ mkdir -p var/evals
 out=$(mktemp -d var/evals/v2-dev.XXXXXXXX)
 echo "V2 dev: 300 scenarios. Report: $out/dev.json"
 status=0
-printf '%s\n' "$key" | sudo docker run --rm -i --pull=never "${network[@]}" \
+printf '%s\n' "$key" | sudo docker run --rm -i --pull=never "${network[@]}" "${candidate[@]}" \
     --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m \
     --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,src=$PWD/evals,dst=/app/evals,readonly" \
@@ -44,6 +51,10 @@ printf '%s\n' "$key" | sudo docker run --rm -i --pull=never "${network[@]}" \
     --workdir /app "$image" python -c '
 import os, sys
 from evals.e2e import main
+if os.getenv("PYTHONPATH")=="/candidate":
+    import travel.intents
+    if not travel.intents.__file__.startswith("/candidate/travel/"):
+        raise SystemExit("Candidate import failed")
 if "--llm" in sys.argv:
     os.environ.update(TRAVEL_MODEL="qwen3.7-flash", TRAVEL_MODEL_KEY=sys.stdin.readline().strip(),
                       TRAVEL_MODEL_URL="https://dashscope.aliyuncs.com/compatible-mode/v1")

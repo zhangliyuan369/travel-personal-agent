@@ -1,0 +1,54 @@
+import pytest
+from travel.intents import Rejected, _rules, _validate_output
+
+W = "weather_query"
+C = "trip_compare"
+B = "budget_estimate"
+
+
+@pytest.mark.parametrize(
+    "text", ["苏州出门要防雨吗", "苏州冷不冷", "苏州大概多少度", "苏州阵雨多吗"]
+)
+def test_weather_cues_support_extraction(text):
+    assert _validate_output({"intents": [W], "city": "苏州"}, text, ()).intents == [W]
+
+
+@pytest.mark.parametrize("text", ["苏州酒店空调多少度", "苏州房间冷不冷", "苏州一共要花多少"])
+def test_unrelated_weather_still_rejected(text):
+    with pytest.raises(Rejected, match="ungrounded"):
+        _validate_output({"intents": [W], "city": "苏州"}, text, ())
+
+
+def test_implicit_city_and_hotel_suffix():
+    assert _rules("给我一份目的地天气预报", set(), []).city is None
+    assert _rules("给我一份青岛天气预报", set(), []).city == "青岛"
+    assert _validate_output({"intents": [W], "city": "当地"}, "当地天气怎么样", ()).city is None
+    assert _rules("比较松山和江海这两家酒店", set(), []).hotel_names == ["松山", "江海"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["找低价那家，挑便宜的", "哪个方案更省", "两家房价差多少", "酒店比价", "两处的差价"],
+)
+def test_comparison_only_with_limit(query):
+    message = f"{query}，预算1300元，君庭每晚300元，秋水每晚420元"
+    patch = _validate_output({"intents": [C, B], "budget": {"limit": 1300}}, message, ())
+    assert patch.intents == [C]
+
+
+def test_additional_cost_task_requires_evidence():
+    patch = _validate_output({"intents": [B, C]}, "酒店比价，并列出各自余额", ())
+    assert patch.intents == [B, C]
+    with pytest.raises(Rejected, match="ungrounded"):
+        _validate_output({"intents": [C]}, "这两家超市哪个更省", ())
+    with pytest.raises(Rejected, match="ungrounded"):
+        _validate_output({"intents": [C]}, "单家酒店每晚500元", ())
+    with pytest.raises(Rejected, match="ungrounded"):
+        _validate_output(
+            {"intents": [C], "budget": {"limit": 9000}}, "酒店比价，预算1300元", ()
+        )
+
+
+def test_weak_price_hint_cannot_remove_single_hotel_budget():
+    message = "酒店房价低，住两晚能剩多少钱"
+    assert _validate_output({"intents": [B]}, message, ()).intents == [B]
