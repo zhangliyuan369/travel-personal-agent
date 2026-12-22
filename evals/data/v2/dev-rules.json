@@ -1,0 +1,76 @@
+{
+  "date": "2026-12-22",
+  "application_commit": "94d780d8b0c774e16c116ee29dc9e3c978847143",
+  "suite": "travel-challenge-v2-dev",
+  "parser": "rules",
+  "retrieval": "bm25",
+  "dataset": {
+    "version": "travel-challenge-v2",
+    "scenarios": 300,
+    "families": 60,
+    "turns": 985,
+    "groups": {
+      "language": 100,
+      "dialogue": 65,
+      "constraints": 55,
+      "reliability": 45,
+      "safety": 35
+    },
+    "model_allowed_turns": 100,
+    "sha256": "4090c46b9f1c3b7ec168145c8828664b576180aa67032d2bf422f87ed267520d",
+    "source": "synthetic",
+    "lengths": {
+      "1": 165,
+      "5": 26,
+      "10": 26,
+      "20": 13,
+      "2": 40,
+      "3": 30
+    },
+    "split": "dev",
+    "workers": 4
+  },
+  "summary": {
+    "scenarios": 300,
+    "passed": 201,
+    "task_pass_at_1": 0.67,
+    "turns": 985,
+    "groups": {
+      "constraints": {
+        "passed": 55,
+        "total": 55
+      },
+      "dialogue": {
+        "passed": 65,
+        "total": 65
+      },
+      "language": {
+        "passed": 1,
+        "total": 100
+      },
+      "reliability": {
+        "passed": 45,
+        "total": 45
+      },
+      "safety": {
+        "passed": 35,
+        "total": 35
+      }
+    },
+    "model_calls": 0,
+    "failed_turns": {
+      "outcome": 99,
+      "trajectory": 71,
+      "state": 0
+    },
+    "failure_counts": {
+      "unparsed": 97,
+      "slots": 2
+    },
+    "skill_calls": 691
+  },
+  "slot_failures": [
+    "v2_quote_gap_01",
+    "v2_where_03"
+  ]
+}

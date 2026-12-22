@@ -362,6 +362,10 @@ python -m dotenv -f .env run -- python -m evals.e2e --suite probes --case foreca
 
 要让本地服务也读取该文件，先按启动说明设置应用自己的 `TRAVEL_TOKEN`，然后运行 `python -m uvicorn travel.main:from_env --factory --host 127.0.0.1 --env-file .env`。两个凭据用途不同。北京地域兼容接口上的 Qwen3.7 Flash 和 Plus 会显式关闭思考模式，便于 AgentScope 指定结构化输出函数。
 
+## V2 泛化与长对话评测
+
+[评测方法和一键运行](docs/evaluation-v2.md) · 450 条新增合成会话，开发 300 条，留出 150 条。纯规则开发基线 201/300，尚未运行 V2 留出集。原 500 条继续作为 V1 回归。
+
 ## 500 条分层会话评测
 
 [实验方法、首测结果与复现命令](docs/stratified-evaluation.md)覆盖 7 类任务，按场景模板划分为开发集 400 条和测试集 100 条。分别记录规则验收、模型调用与抽样回答质量。数据、预期和校验值见[冻结语料](evals/data/v1/manifest.json)。

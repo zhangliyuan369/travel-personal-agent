@@ -1,0 +1,51 @@
+{
+  "dev": {
+    "version": "travel-challenge-v2",
+    "scenarios": 300,
+    "families": 60,
+    "turns": 985,
+    "groups": {
+      "language": 100,
+      "dialogue": 65,
+      "constraints": 55,
+      "reliability": 45,
+      "safety": 35
+    },
+    "model_allowed_turns": 100,
+    "sha256": "4090c46b9f1c3b7ec168145c8828664b576180aa67032d2bf422f87ed267520d",
+    "source": "synthetic",
+    "lengths": {
+      "1": 165,
+      "5": 26,
+      "10": 26,
+      "20": 13,
+      "2": 40,
+      "3": 30
+    }
+  },
+  "test": {
+    "version": "travel-challenge-v2",
+    "scenarios": 150,
+    "families": 30,
+    "turns": 530,
+    "groups": {
+      "language": 50,
+      "dialogue": 35,
+      "constraints": 25,
+      "reliability": 25,
+      "safety": 15
+    },
+    "model_allowed_turns": 50,
+    "sha256": "51d6c31d34486fb74da2ca615cce6aaa96df6a95f3e41fdb38a29d99479d0fd1",
+    "source": "synthetic",
+    "lengths": {
+      "1": 80,
+      "5": 14,
+      "20": 7,
+      "10": 14,
+      "2": 10,
+      "3": 20,
+      "4": 5
+    }
+  }
+}

@@ -23,7 +23,7 @@ from travel.main import create_app
 from travel.policy import PolicyService
 from travel.telemetry import Telemetry
 
-from . import holdout, judge, language, stratified
+from . import holdout, judge, language, stratified, v2
 from .diagnostics import Provider, cost_summary, failure, failures, observe
 from .scenarios import CASES, Scenario, Turn
 
@@ -363,7 +363,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--suite",
-        choices=["regression", "language", "probes", "holdout", "stratified"],
+        choices=["regression", "language", "probes", "holdout", "stratified", "v2"],
         default="regression",
     )
     parser.add_argument(
@@ -383,27 +383,28 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--langfuse", action="store_true")
     args = parser.parse_args()
-    if (args.suite == "stratified") != bool(args.split):
-        parser.error("Use --suite stratified together with --split dev or test")
+    if (args.suite in {"stratified", "v2"}) != bool(args.split):
+        parser.error("Use --suite stratified or v2 together with --split dev or test")
     if args.judge_per_group and (not args.llm or not args.split):
-        parser.error("--judge-per-group requires --suite stratified, --split and --llm")
+        parser.error("--judge-per-group requires --suite stratified or v2, --split and --llm")
     if args.workers > 1 and args.models:
         parser.error("Shared local retrieval models require --workers 1")
     if args.llm and args.suite == "regression":
-        parser.error("--llm requires --suite language, probes, holdout or stratified")
+        parser.error("--llm requires --suite language, probes, holdout, stratified or v2")
     try:
         llm = Provider.from_env() if args.llm else None
     except ValueError as exc:
         parser.error(str(exc))
     cases, version = {
         "stratified": ((), f"{stratified.VERSION}-{args.split}"),
+        "v2": ((), f"{v2.VERSION}-{args.split}"),
         "regression": (CASES, VERSION),
         "language": (language.CASES, language.VERSION),
         "holdout": (holdout.CASES, holdout.VERSION),
         "probes": (language.PROBES, "travel-language-probes-v1"),
     }[args.suite]
     if args.split:
-        cases, dataset = stratified.frozen(args.split)
+        cases, dataset = (v2 if args.suite == "v2" else stratified).frozen(args.split)
     selected = [case for case in cases if not args.case or case.name == args.case]
     if args.failed_from:
         try:
