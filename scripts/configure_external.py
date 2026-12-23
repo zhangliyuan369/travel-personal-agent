@@ -17,6 +17,17 @@ else:
     from configure_cloud import ENV, prompt, save
 
 
+QWEATHER_HOST = re.compile(r"(?:[a-z0-9-]+\.)+qweatherapi\.com")
+
+
+def read_host():
+    while True:
+        host = input("和风天气 API Host（仅域名，以 .qweatherapi.com 结尾） ").strip().lower()
+        if QWEATHER_HOST.fullmatch(host):
+            return host
+        print("域名格式不符。请从和风控制台复制 API Host，密钥在下一步输入。")
+
+
 def check_values(original, updates):
     occupied = set()
     for line in original.splitlines():
@@ -30,22 +41,34 @@ def check_values(original, updates):
     for field in ("AMAP_WEB_KEY", "QWEATHER_API_KEY"):
         if updates.get(field, "").startswith(("sk-", "tvly-", "pk-")):
             raise SystemExit("检测到其他平台的密钥格式，请核对输入顺序。")
-    if "QWEATHER_HOST" in updates and not re.fullmatch(
-        r"(?:[a-z0-9-]+\.)+qweatherapi\.com", updates["QWEATHER_HOST"]
-    ):
+    if "QWEATHER_HOST" in updates and not QWEATHER_HOST.fullmatch(updates["QWEATHER_HOST"]):
         raise SystemExit("请填写和风控制台分配的 *.qweatherapi.com 域名。")
 
 
-def probe(updates):
-    docker = ["sudo", "docker"]
+def deployed_image():
     image = subprocess.check_output(
-        docker
-        + ["inspect", "--type", "container", "--format", "{{.Image}}", "travel-agent-api-1"],
-        text=True,
+        [
+            "sudo",
+            "docker",
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            "{{.Image}}",
+            "travel-agent-api-1",
+        ],
+        # The host can run Python 3.6 even though the API container runs 3.12.
+        universal_newlines=True,
     ).strip()
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise SystemExit("未找到部署镜像。")
-    cmd = docker + [
+    return image
+
+
+def probe(image, updates):
+    cmd = [
+        "sudo",
+        "docker",
         "run",
         "--rm",
         "-i",
@@ -93,6 +116,11 @@ def main():
         raise SystemExit("请在已有 .env.cloud 的部署目录中使用交互终端。")
     warnings.simplefilter("error", getpass.GetPassWarning)
     original = ENV.read_text(encoding="utf8")
+    try:
+        image = deployed_image()
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit("无法检查 travel-agent-api-1，请检查 Docker 和 sudo 权限。") from None
+    print("已找到 API 镜像。")
     default = not any([args.siliconflow, args.amap, args.qweather, args.tavily])
     updates = {}
     print("使用合成样例发起真实 API 请求，可能计费。未通过则不写入。")
@@ -105,12 +133,12 @@ def main():
     if default or args.amap:
         updates["AMAP_WEB_KEY"] = read_key("高德 Web 服务 Key", "")
     if args.qweather:
-        updates["QWEATHER_HOST"] = input("和风天气 API Host（只填域名） ").strip().lower()
+        updates["QWEATHER_HOST"] = read_host()
         updates["QWEATHER_API_KEY"] = read_key("和风天气 API Key", "")
     if args.tavily:
         updates["TAVILY_API_KEY"] = read_key("Tavily API Key", "tvly-")
     check_values(original, updates)
-    probe(updates)
+    probe(image, updates)
     if args.save:
         save(original, updates)
         print("验证通过，已保存配置。常驻服务未重启。")
@@ -121,10 +149,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit("已取消输入。") from None
     except (
         OSError,
-        EOFError,
-        KeyboardInterrupt,
         getpass.GetPassWarning,
         subprocess.SubprocessError,
     ):

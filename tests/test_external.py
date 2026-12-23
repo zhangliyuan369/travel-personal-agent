@@ -304,9 +304,12 @@ def test_private_probe_before_save(monkeypatch, tmp_path, success, capsys):
     monkeypatch.setattr(config.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     config.ENV.write_text("TRAVEL_TOKEN=old\n")
     monkeypatch.setattr(config, "prompt", lambda label, _: label.split()[0] + "-fixture")
-    monkeypatch.setattr(
-        config.subprocess, "check_output", lambda *args, **kwargs: "sha256:" + "0" * 64
-    )
+
+    def inspect_image(cmd, *, universal_newlines):
+        assert universal_newlines is True and cmd[:3] == ["sudo", "docker", "inspect"]
+        return "sha256:" + "0" * 64 + "\n"
+
+    monkeypatch.setattr(config.subprocess, "check_output", inspect_image)
 
     def run(cmd, **kwargs):
         updates = json.loads(kwargs["input"])
@@ -484,11 +487,12 @@ def test_show_input_all_services(tmp_path, monkeypatch, prefix):
     monkeypatch.setattr(config.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     config.ENV.write_text("TRAVEL_TOKEN=old\n")
     keys = [prefix + "a" * 24, "b" * 32, KEYS.host, "c" * 20, "tvly-" + "d" * 24]
-    answers = iter(keys)
+    answers = iter([*keys[:2], "wrong-host", *keys[2:]])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     monkeypatch.setattr(config.getpass, "getpass", lambda _: pytest.fail("hidden prompt"))
     checked = {}
-    monkeypatch.setattr(config, "probe", checked.update)
+    monkeypatch.setattr(config, "deployed_image", lambda: "image")
+    monkeypatch.setattr(config, "probe", lambda image, values: checked.update(values))
     config.main()
     assert [v for k, v in checked.items() if k != "TRAVEL_RAG_PROFILE"] == keys
     assert config.ENV.read_text() == "TRAVEL_TOKEN=old\n"
@@ -504,10 +508,28 @@ def test_siliconflow_hidden_accepts_pk_without_rewriting(tmp_path, monkeypatch):
     answers = iter(["pk-lf-" + "b" * 24, key])
     monkeypatch.setattr(config.getpass, "getpass", lambda _: next(answers))
     checked = {}
-    monkeypatch.setattr(config, "probe", checked.update)
+    monkeypatch.setattr(config, "deployed_image", lambda: "image")
+    monkeypatch.setattr(config, "probe", lambda image, values: checked.update(values))
     config.main()
     assert checked["SILICONFLOW_API_KEY"] == key
     assert "SILICONFLOW_API_KEY=" + key in config.ENV.read_text().splitlines()
     for field in ("AMAP_WEB_KEY", "QWEATHER_API_KEY"):
         with pytest.raises(SystemExit):
             config.check_values("", {field: key})
+
+
+def test_image_check_precedes_all_secret_input(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "__file__", str(tmp_path / "scripts" / "configure_external.py"))
+    monkeypatch.setattr(config.sys, "argv", ["probe", "--save", "--show-input"])
+    monkeypatch.setattr(config.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    config.ENV.write_text("TRAVEL_TOKEN=old\n")
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("prompt before Docker check"))
+
+    def unavailable(cmd, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(config.subprocess, "check_output", unavailable)
+    with pytest.raises(SystemExit, match="Docker"):
+        config.main()
+    assert config.ENV.read_text() == "TRAVEL_TOKEN=old\n"
