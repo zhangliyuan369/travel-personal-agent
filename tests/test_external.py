@@ -473,3 +473,21 @@ def test_agent_can_select_only_grounded_map_queries(tmp_path, monkeypatch):
         assert "web_search" not in {
             tool["function"]["name"] for tool in fake.call_args.kwargs["tools"]
         }
+
+
+def test_show_input_all_services(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "__file__", str(tmp_path / "scripts" / "configure_external.py"))
+    args = ["probe", "--siliconflow", "--amap", "--qweather", "--tavily", "--show-input"]
+    monkeypatch.setattr(config.sys, "argv", args)
+    monkeypatch.setattr(config.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    config.ENV.write_text("TRAVEL_TOKEN=old\n")
+    keys = ["sk-" + "a" * 24, "b" * 32, KEYS.host, "c" * 20, "tvly-" + "d" * 24]
+    answers = iter(keys)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(config.getpass, "getpass", lambda _: pytest.fail("hidden prompt"))
+    checked = {}
+    monkeypatch.setattr(config, "probe", checked.update)
+    config.main()
+    assert [v for k, v in checked.items() if k != "TRAVEL_RAG_PROFILE"] == keys
+    assert config.ENV.read_text() == "TRAVEL_TOKEN=old\n"

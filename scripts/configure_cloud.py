@@ -25,16 +25,23 @@ COMPOSE = [
 ]
 
 
-def prompt(label, prefix):
+def prompt(label, prefix, *, show_input=False):
+    read = input if show_input else getpass.getpass
+    mode = "明文显示" if show_input else "输入隐藏"
     while True:
-        value = getpass.getpass(label + "（粘贴密钥后按回车，输入隐藏） ").strip()
-        if (
-            value.startswith(prefix)
-            and (prefix == "sk-lf-" or not value.startswith("sk-lf-"))
-            and re.fullmatch(r"[A-Za-z0-9_.-]{15,512}", value)
-        ):
+        value = read(f"{label}（粘贴密钥后按回车，{mode}） ").strip()
+        if not value:
+            print("未收到输入。请在提示出现后粘贴，再按回车。")
+        elif not re.fullmatch(r"[A-Za-z0-9_.-]+", value):
+            print("含有不支持的字符。请只复制完整密钥，去掉引号、变量名和空格。")
+        elif prefix != "sk-lf-" and value.startswith("sk-lf-"):
+            print("这是 Langfuse 密钥，请核对平台。")
+        elif not value.startswith(prefix):
+            print(f"当前配置要求 {prefix} 开头，请检查平台和复制范围。")
+        elif not 15 <= len(value) <= 512:
+            print("长度不符合要求。请确认已复制完整密钥。")
+        else:
             return value
-        print("为空或格式不符。请只粘贴密钥，不含引号或变量名。")
 
 
 def save(original, updates):

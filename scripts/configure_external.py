@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import warnings
+from functools import partial
 from pathlib import Path
 
 if __package__:
@@ -74,6 +75,9 @@ def main():
     parser.add_argument(
         "--save", action="store_true", help="通过后保存到 .env.cloud，不重启服务"
     )
+    parser.add_argument(
+        "--show-input", action="store_true", help="在当前终端明文显示输入的密钥"
+    )
     for name in ("siliconflow", "amap", "qweather", "tavily"):
         parser.add_argument("--" + name, action="store_true")
     parser.add_argument(
@@ -92,16 +96,19 @@ def main():
     default = not any([args.siliconflow, args.amap, args.qweather, args.tavily])
     updates = {}
     print("使用合成样例发起真实 API 请求，可能计费。未通过则不写入。")
+    if args.show_input:
+        print("注意：密钥会显示在终端和回滚记录中，请勿共享屏幕或发送输入区域截图。")
+    read_key = partial(prompt, show_input=True) if args.show_input else prompt
     if default or args.siliconflow:
         updates["TRAVEL_RAG_PROFILE"] = args.profile or "bge"
-        updates["SILICONFLOW_API_KEY"] = prompt("硅基流动中国站 API Key", "sk-")
+        updates["SILICONFLOW_API_KEY"] = read_key("硅基流动中国站 API Key", "sk-")
     if default or args.amap:
-        updates["AMAP_WEB_KEY"] = prompt("高德 Web 服务 Key", "")
+        updates["AMAP_WEB_KEY"] = read_key("高德 Web 服务 Key", "")
     if args.qweather:
         updates["QWEATHER_HOST"] = input("和风天气 API Host（只填域名） ").strip().lower()
-        updates["QWEATHER_API_KEY"] = prompt("和风天气 API Key", "")
+        updates["QWEATHER_API_KEY"] = read_key("和风天气 API Key", "")
     if args.tavily:
-        updates["TAVILY_API_KEY"] = prompt("Tavily API Key", "tvly-")
+        updates["TAVILY_API_KEY"] = read_key("Tavily API Key", "tvly-")
     check_values(original, updates)
     probe(updates)
     if args.save:

@@ -65,3 +65,14 @@ def test_rotate_qwen(monkeypatch, tmp_path, capsys, case):
         assert cloud.ENV.read_text() == original
     out = capsys.readouterr()
     assert key not in out.out + out.err
+
+
+def test_visible_input_retries_and_reports_reason(monkeypatch, capsys):
+    key = "sk-" + "x" * 24
+    answers = iter(["", '"paste"', "wrong-prefix", "sk-short", key])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(cloud.getpass, "getpass", lambda _: pytest.fail("hidden prompt"))
+    assert cloud.prompt("test", "sk-", show_input=True) == key
+    output = capsys.readouterr().out
+    assert all(hint in output for hint in ("未收到输入", "字符", "开头", "长度"))
+    assert key not in output
