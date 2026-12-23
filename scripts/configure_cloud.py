@@ -34,10 +34,11 @@ def prompt(label, prefix, *, show_input=False):
             print("未收到输入。请在提示出现后粘贴，再按回车。")
         elif not re.fullmatch(r"[A-Za-z0-9_.-]+", value):
             print("含有不支持的字符。请只复制完整密钥，去掉引号、变量名和空格。")
-        elif prefix != "sk-lf-" and value.startswith("sk-lf-"):
+        elif value.startswith("pk-lf-") or (prefix != "sk-lf-" and value.startswith("sk-lf-")):
             print("这是 Langfuse 密钥，请核对平台。")
         elif not value.startswith(prefix):
-            print(f"当前配置要求 {prefix} 开头，请检查平台和复制范围。")
+            expected = " 或 ".join(prefix) if isinstance(prefix, tuple) else prefix
+            print(f"当前配置要求 {expected} 开头，请检查平台和复制范围。")
         elif not 15 <= len(value) <= 512:
             print("长度不符合要求。请确认已复制完整密钥。")
         else:

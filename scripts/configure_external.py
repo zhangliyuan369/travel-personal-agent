@@ -28,7 +28,7 @@ def check_values(original, updates):
     if len(keys) != len(set(keys)) or occupied.intersection(keys):
         raise SystemExit("不能在不同平台复用相同的密钥。")
     for field in ("AMAP_WEB_KEY", "QWEATHER_API_KEY"):
-        if updates.get(field, "").startswith(("sk-", "tvly-", "pk-lf-")):
+        if updates.get(field, "").startswith(("sk-", "tvly-", "pk-")):
             raise SystemExit("检测到其他平台的密钥格式，请核对输入顺序。")
     if "QWEATHER_HOST" in updates and not re.fullmatch(
         r"(?:[a-z0-9-]+\.)+qweatherapi\.com", updates["QWEATHER_HOST"]
@@ -101,7 +101,7 @@ def main():
     read_key = partial(prompt, show_input=True) if args.show_input else prompt
     if default or args.siliconflow:
         updates["TRAVEL_RAG_PROFILE"] = args.profile or "bge"
-        updates["SILICONFLOW_API_KEY"] = read_key("硅基流动中国站 API Key", "sk-")
+        updates["SILICONFLOW_API_KEY"] = read_key("硅基流动中国站 API Key", ("pk-", "sk-"))
     if default or args.amap:
         updates["AMAP_WEB_KEY"] = read_key("高德 Web 服务 Key", "")
     if args.qweather:
