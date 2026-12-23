@@ -42,8 +42,8 @@ action=${1:-up}
 case "$action" in
     network) probe_jev; exit ;;
     init) init_config; exit ;;
-    up|check|migration-check|status|stop) ;;
-    *) echo "Usage: bash scripts/deploy.sh [network|init|up|check|migration-check|status|stop]" >&2; exit 2 ;;
+    up|check|backup|verify-live|migration-check|status|stop) ;;
+    *) echo "Usage: bash scripts/deploy.sh [network|init|up|check|backup|verify-live|migration-check|status|stop]" >&2; exit 2 ;;
 esac
 if [[ ! -f "$file" ]]; then
     if [[ "$action" != up ]]; then echo "Missing $file. Use init for a new deployment." >&2; exit 1; fi
@@ -57,6 +57,39 @@ init_config
 compose config --quiet
 case "$action" in
     check) echo "Compose configuration valid." ;;
+    backup)
+        target=$(mktemp -d "$HOME/travel-backup.XXXXXXXX")
+        cp "$file" "$target/.env.cloud"
+        compose exec -T postgres pg_dump -U travel -d travel -Fc > "$target/postgres.dump"
+        compose exec -T postgres pg_restore --list < "$target/postgres.dump" > /dev/null
+        compose exec -T api python - > "$target/journal.sqlite3" <<'PYBACKUP'
+import os, shutil, sqlite3, sys, tempfile
+from contextlib import closing
+from pathlib import Path
+
+source = Path(os.environ["TRAVEL_DB"])
+if os.getenv("TRAVEL_JOURNAL_BACKEND") == "postgres" and not source.exists():
+    sys.exit(0)
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder) / "snapshot.db"
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(path)) as dest:
+            db.backup(dest)
+            if dest.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise SystemExit("SQLite snapshot validation failed")
+    with path.open("rb") as snapshot:
+        shutil.copyfileobj(snapshot, sys.stdout.buffer)
+PYBACKUP
+        if [[ ! -s "$target/journal.sqlite3" ]]; then rm "$target/journal.sqlite3"; fi
+        (cd "$target" && sha256sum .env.cloud ./* > SHA256SUMS)
+        echo "Local backup ready in $target"
+        ;;
+    verify-live)
+        echo "使用合成样例验收常驻服务，会保留测试回执并调用可能计费的外部 API。"
+        compose exec -T api python - --live < scripts/verify_external.py
+        compose exec -T api python - < scripts/verify_cloud.py
+        echo "常驻服务验收通过。"
+        ;;
     migration-check)
         [[ -f backend/src/travel/migrate.py ]] || exit 2
         compose run --rm --no-deps --pull never -T \
