@@ -2,6 +2,8 @@
 
 **V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
+[V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [本地验证记录](docs/verification-2026-12-23.md)
+
 [外部 API 配置与模型对照](docs/external-services.md)　支持硅基流动、高德地图与天气、和风天气与 Tavily。
 
 [单机云部署](docs/single-host.md)　准备好 Docker 和 Compose 后，可在云主机终端运行 `bash scripts/deploy.sh up`。

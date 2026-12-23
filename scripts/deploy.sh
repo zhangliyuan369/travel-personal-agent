@@ -22,7 +22,7 @@ init_config() {
         echo "Created $file with private credentials. Keep a secure backup."
     fi
     [[ -f "$file" && ! -L "$file" ]] || { echo "Invalid $file" >&2; exit 1; }
-    if [[ "$action" != migration-check ]]; then chmod 600 "$file"; fi
+    if [[ "$action" != migration-check && "$action" != check-live ]]; then chmod 600 "$file"; fi
 }
 # Avoid ambient developer settings overriding this deployment's database or token.
 unset TRAVEL_WEATHER_PROVIDER TRAVEL_RAG_PROFILE SILICONFLOW_API_KEY AMAP_WEB_KEY QWEATHER_HOST QWEATHER_API_KEY TAVILY_API_KEY
@@ -42,8 +42,8 @@ action=${1:-up}
 case "$action" in
     network) probe_jev; exit ;;
     init) init_config; exit ;;
-    up|check|backup|verify-live|migration-check|status|stop) ;;
-    *) echo "Usage: bash scripts/deploy.sh [network|init|up|check|backup|verify-live|migration-check|status|stop]" >&2; exit 2 ;;
+    up|check|backup|check-live|verify-state|verify-tool|verify-live|migration-check|status|stop) ;;
+    *) echo "Usage: bash scripts/deploy.sh [network|init|up|check|backup|check-live|verify-state|verify-tool|verify-live|migration-check|status|stop]" >&2; exit 2 ;;
 esac
 if [[ ! -f "$file" ]]; then
     if [[ "$action" != up ]]; then echo "Missing $file. Use init for a new deployment." >&2; exit 1; fi
@@ -83,6 +83,23 @@ PYBACKUP
         if [[ ! -s "$target/journal.sqlite3" ]]; then rm "$target/journal.sqlite3"; fi
         (cd "$target" && sha256sum .env.cloud ./* > SHA256SUMS)
         echo "Local backup ready in $target"
+        ;;
+    check-live)
+        active=$(compose exec -T api python -c '
+import os
+mode = os.getenv("TRAVEL_AUTH_MODE", "legacy")
+db = os.getenv("TRAVEL_JOURNAL_BACKEND", "sqlite")
+print(mode + "/" + db if mode == "legacy" and db in ("sqlite", "postgres") else "other")
+')
+        compose config --format json | python3 scripts/verify_release.py --check "$active"
+        ;;
+    verify-state)
+        echo "使用独立缓存键和合成行程，会保留两条测试回执。"
+        compose exec -T api python - --state < scripts/verify_release.py
+        ;;
+    verify-tool)
+        echo "向常驻 /ask 发送合成问题，可能产生模型和工具费用。"
+        compose exec -T api python - --tool < scripts/verify_release.py
         ;;
     verify-live)
         echo "使用合成样例验收常驻服务，会保留测试回执并调用可能计费的外部 API。"
