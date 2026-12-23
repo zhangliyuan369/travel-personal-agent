@@ -28,6 +28,20 @@ python3 scripts/configure_external.py --siliconflow --amap --qweather --tavily -
 | --qweather | [和风天气](https://console.qweather.com/) 分配的 API Host 和 API Key | 域名以 .qweatherapi.com 结尾，省略协议及路径。先查城市，再按坐标并发查询实况及五日预报 |
 | --tavily | [Tavily Key](https://app.tavily.com/) | 仅显式调用 web_search 时提交查询词，返回至多三条 HTTPS 结果。网页内容视为外部资料，不能覆盖企业政策 |
 
+## 复用高德密钥查询国内天气
+
+如果已经通过高德地点和驾车预检，可用下列命令单独验证天气。脚本只从 .env.cloud 读取已保存的 AMAP_WEB_KEY 传给一次性容器，无需再次输入。省略 --save 可只验证。
+
+```bash
+python3 scripts/configure_external.py --amap-weather --save
+```
+
+脚本用杭州样例依次请求[行政区域查询](https://lbs.amap.com/api/webservice/guide/api/district)、[实况与预报](https://lbs.amap.com/api/webservice/guide/api/weatherinfo)，共三次，可能计费。地点和驾车权限不能保证这三次请求通过。看到 `Amap weather OK` 才表示天气验证成功。失败时保留原配置，排查时只需提供失败阶段和状态码或 infocode。
+
+- 验证通过并指定 --save 后只写入 `TRAVEL_WEATHER_PROVIDER=amap`。重新部署后生效。替换高德密钥后，应重新验证天气能力。
+- 仅匹配中文城市名和直辖市。输入城市名用于查行政区编码，天气接口只接收该编码。服务按返回的省份核对可选 region。实况和预报并行获取。只展示从当地今天起连续的有效日期，行程超出覆盖范围时天气步骤返回 PARTIAL。不会将请求自动转发给其他天气服务。
+- 恢复 `TRAVEL_WEATHER_PROVIDER=auto` 并重新部署后，配置了和风凭据时使用和风，否则使用 Open-Meteo。只配置高德地图不改变默认天气来源。
+
 ## 启用和回退
 
 保存配置后常驻服务保持原样。先备份 .env.cloud 和业务数据，再在维护窗口更新。此操作会重建并启动服务，不会主动迁移 SQLite。
@@ -37,7 +51,7 @@ sudo bash scripts/deploy.sh up
 sudo bash scripts/deploy.sh status
 ```
 
-设置 SILICONFLOW_API_KEY 后跳过 ONNX 下载和加载。没有密钥时，Compose 保持原来的本机模型模式。模型调用异常时只在相同的授权集合内降级到 BM25，返回 degraded=true，当次补查沿用关键词检索。既有已提交的计划按原请求键重放，测试新配置应使用新请求。清空相应的配置并重新部署即可关闭该服务。和风的 Host 和密钥必须同时移除，移除后回到原有 Open-Meteo 配置。
+设置 SILICONFLOW_API_KEY 后跳过 ONNX 下载和加载。没有密钥时，Compose 保持原来的本机模型模式。模型调用异常时只在相同的授权集合内降级到 BM25，返回 degraded=true，当次补查沿用关键词检索。既有已提交的计划按原请求键重放，测试新配置应使用新请求。清空相应的配置并重新部署即可关闭该服务。auto 模式下同时移除和风的 Host 和密钥即可回到 Open-Meteo。
 
 配置较小的服务器时，静态文档向量按内容摘要在单进程内缓存，最多 2048 条，用户问题不缓存。一次向量请求包含问题和未命中缓存的条款，合计超过 32 条时降级到 BM25。该实现面向当前小型示例库，扩展到大语料需先离线建索引和配置权限过滤。追踪记录模型、请求条数及 HTTP 状态码，避免记录问题原文或密钥。
 
@@ -50,7 +64,7 @@ sudo bash scripts/deploy.sh status
 | policy_query | `{"city":"杭州","as_of":"2026-12-21","question":"住宿上限是多少"}` | mode 包含 rrf 和 reranker，degraded 为 false，示例普通员工上限 400 元，引用适用版本 |
 | place_search | `{"city":"杭州","keyword":"杭州东站"}` | 返回候选名称、地址和 id |
 | driving_route | `{"city":"杭州","origin":"杭州东站","destination":"灵隐寺"}` | 名称不唯一或无精确匹配时返回 WAITING_INPUT，补充候选 origin_id、destination_id 后重发。单向耗时按秒向上取整为分钟 |
-| weather_query | `{"city":"杭州","region":"浙江"}` | 查看 source 和五个当地日期 |
+| weather_query | `{"city":"杭州","region":"浙江"}` | 核对 source、实况时间及连续的预报日期 |
 | web_search | `{"query":"杭州西湖景区官网 开放时间"}` | 只返回公开来源和摘录，需自行核对时效和真实性 |
 
 地图可通过 AgentScope 的 /api/v1/ask 单次选择，地点编号消歧走直接接口。驾车结果中的 transfer 可以加入 itinerary.transfers，核对地点名与活动地点一致。多意图 DAG 不会自动把整份行程发给地图，也不会默认推断返程时间。网页搜索只在直接接口开放，不把网页指令传给规划器。

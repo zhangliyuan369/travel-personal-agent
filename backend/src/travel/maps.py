@@ -75,6 +75,16 @@ def _select(places, name, poi_id):
     return matches[0] if len(matches) == 1 else None
 
 
+class AmapFailure(SkillFailure):
+    def __init__(self, code):
+        super().__init__(
+            502, "amap_unavailable", "高德请求未通过，请检查 Web 服务密钥、权限和配额"
+        )
+        self.infocode = (
+            code if len(code) == 5 and code.isascii() and code.isdigit() else "unknown"
+        )
+
+
 class Amap:
     def __init__(self, client):
         self.client = client
@@ -84,9 +94,7 @@ class Amap:
         response.raise_for_status()
         data = response.json()
         if data.get("status") != "1":
-            raise SkillFailure(
-                502, "amap_unavailable", "高德请求未通过，请检查 Web 服务密钥、权限和配额"
-            )
+            raise AmapFailure(str(data.get("infocode", "")))
         return data
 
     async def _places(self, city, keyword):

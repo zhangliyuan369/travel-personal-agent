@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .accounts import Directory
+from .amap_weather import AmapWeather
 from .external import External
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .maps import Amap, MapTransport
@@ -66,11 +67,12 @@ def create_app(
     keys = external or External()
     transport = MapTransport(keys.amap, weather_transport) if keys.amap else weather_transport
     tool_client = httpx.AsyncClient(timeout=5, transport=transport, trust_env=False)
-    weather = (
-        QWeather(tool_client, keys.host, keys.qweather)
-        if keys.qweather
-        else OpenMeteo(tool_client)
-    )
+    if keys.weather_provider == "amap":
+        weather = AmapWeather(tool_client)
+    elif keys.qweather:
+        weather = QWeather(tool_client, keys.host, keys.qweather)
+    else:
+        weather = OpenMeteo(tool_client)
     policies = policies or PolicyService()
     cloud = None
     if keys.siliconflow:

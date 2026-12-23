@@ -57,7 +57,7 @@ def as_toolkit(registry: Registry, allowed: frozenset[str]) -> Toolkit:
 
 PROMPT = """你是只读差旅助手。只调用一个适合本次请求的工具，不要编造缺失字段。
 高德地点查询的城市、关键词、驾车起终点必须来自原文，不得生成地点编号。
-天气只支持当天起五天，city 和 region 必须来自用户原文。
+天气预报从当地当天起，覆盖范围以工具返回日期为准，city 和 region 必须来自用户原文。
 金额单位为人民币元。limit 为总预算，nights 是明确住宿晚数，不能根据天数推算。
 other_total 只接受明确的全程非住宿合计。酒店按每晚房价填写，nightly_cap 为每晚住宿标准。
 同一行程比较多个酒店用 trip_compare。无匹配或多意图时不调用工具。"""

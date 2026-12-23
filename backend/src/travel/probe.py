@@ -7,8 +7,9 @@ import sys
 
 import httpx
 
+from .amap_weather import AmapWeather
 from .external import External
-from .maps import Amap, MapTransport, PlaceQuery
+from .maps import Amap, AmapFailure, MapTransport, PlaceQuery
 from .public_search import SearchQuery, Tavily
 from .qweather import QWeather, WeatherFailure
 from .siliconflow import SiliconFlow
@@ -34,7 +35,19 @@ async def verify(keys):
         async with httpx.AsyncClient(
             transport=MapTransport(keys.amap), timeout=5, trust_env=False
         ) as client:
-            if keys.amap:
+            if keys.weather_provider == "amap":
+
+                def stage(label):
+                    nonlocal name
+                    name = label
+
+                forecast = await AmapWeather(client)(
+                    WeatherQuery(city="杭州", region="浙江"), report=stage
+                )
+                if forecast.status != "SUCCEEDED":
+                    raise SystemExit("Amap 杭州与浙江未唯一匹配")
+                print(f"Amap weather OK（杭州实况及 {len(forecast.days)} 天预报）", flush=True)
+            elif keys.amap:
                 maps = Amap(client)
                 name = "Amap POI"
                 res = await maps.search(PlaceQuery(city="北京市", keyword="北京大学"))
@@ -44,7 +57,7 @@ async def verify(keys):
                 name = "Amap driving"
                 await maps.estimate("116.434307,39.90909", "116.434446,39.92816")
                 print(name, "OK", flush=True)
-            if keys.qweather:
+            if keys.qweather and keys.weather_provider == "auto":
                 name = "QWeather"
                 forecast = await QWeather(client, keys.host, keys.qweather, report=print)(
                     WeatherQuery(city="杭州", region="浙江")
@@ -60,6 +73,8 @@ async def verify(keys):
                 if not web.results:
                     raise ValueError("No public results")
                 print(name, "OK", flush=True)
+    except AmapFailure as exc:
+        raise SystemExit(f"{name} infocode {exc.infocode}") from None
     except WeatherFailure as exc:
         raise SystemExit(exc.diagnostic) from None
     except httpx.HTTPStatusError as exc:

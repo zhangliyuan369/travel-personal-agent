@@ -120,7 +120,7 @@ def _weather(forecast: Forecast, trip: Trip) -> Step:
     )
     complete = len(selected) == days
     if not complete:
-        summary += f"（出行共 {days} 天，五日预报仅覆盖 {len(selected)} 天）"
+        summary += f"（出行共 {days} 天，预报仅覆盖 {len(selected)} 天）"
     payload = forecast.model_dump(
         mode="json", include={"location", "timezone", "retrieved_utc", "source"}
     )

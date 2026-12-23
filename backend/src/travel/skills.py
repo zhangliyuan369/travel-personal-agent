@@ -2,6 +2,7 @@
 
 import asyncio
 
+from .amap_weather import AmapWeather
 from .budget import Assessment, Budget, Comparison, Ranking, assess, compare, rank
 from .itinerary import ItineraryInput, ItineraryResult, solve
 from .maps import Amap, PlaceQuery, Places, Route, RouteQuery
@@ -41,7 +42,7 @@ DEFAULT_ACCESS = frozenset(
 
 def build_registry(
     tracing: Telemetry,
-    weather: OpenMeteo | QWeather,
+    weather: OpenMeteo | QWeather | AmapWeather,
     policies: PolicyService,
     *,
     maps: Amap | None = None,
@@ -70,7 +71,9 @@ def build_registry(
     registry.register(
         Skill(
             "weather_query",
-            "按城市查询当地今天起五天的天气，可用省州消歧。",
+            "按国内中文城市名查询当前天气和逐日预报，天数以返回日期为准。"
+            if isinstance(weather, AmapWeather)
+            else "按城市查询当地今天起五天的天气，可用省州消歧。",
             WeatherQuery,
             Forecast,
             weather,

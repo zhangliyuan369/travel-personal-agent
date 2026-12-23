@@ -138,6 +138,26 @@ def save_passed(image, original, updates):
         )
 
 
+def amap_weather(image, original, persist):
+    values = [
+        line.partition("=")[2].strip().strip("\"'")
+        for line in original.splitlines()
+        if line.partition("=")[0].strip() == "AMAP_WEB_KEY"
+    ]
+    if len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9]{15,512}", values[0]):
+        raise SystemExit("请先用 --amap --save 保存唯一有效的高德 Web 服务密钥。")
+    provider = {"TRAVEL_WEATHER_PROVIDER": "amap"}
+    settings = dict(provider, AMAP_WEB_KEY=values[0])
+    check_values(original, settings)
+    print("使用已保存的高德密钥检查杭州城市定位、实况和预报，可能计费。", flush=True)
+    probe(image, settings)
+    if persist:
+        save(original, provider)
+        print("已保存高德天气配置。常驻服务未重启。")
+    else:
+        print("验证通过，未保存配置。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     saving = parser.add_mutually_exclusive_group()
@@ -152,6 +172,9 @@ def main():
     parser.add_argument(
         "--show-input", action="store_true", help="在当前终端明文显示输入的密钥"
     )
+    parser.add_argument(
+        "--amap-weather", action="store_true", help="单独验证高德天气，复用已保存的高德密钥"
+    )
     for name in ("siliconflow", "amap", "qweather", "tavily"):
         parser.add_argument("--" + name, action="store_true")
     parser.add_argument(
@@ -160,6 +183,17 @@ def main():
         help="硅基流动模型组合，默认 bge，qwen3 可能额外计费",
     )
     args = parser.parse_args()
+    if args.amap_weather and any(
+        [
+            args.amap,
+            args.siliconflow,
+            args.qweather,
+            args.tavily,
+            args.save_passed,
+            args.show_input,
+        ]
+    ):
+        parser.error("--amap-weather 请单独使用，可加 --save 保存。")
     if args.profile and not args.siliconflow:
         parser.error("--profile requires --siliconflow")
     os.chdir(Path(__file__).resolve().parents[1])
@@ -172,6 +206,8 @@ def main():
     except (OSError, subprocess.SubprocessError):
         raise SystemExit("无法检查 travel-agent-api-1，请检查 Docker 和 sudo 权限。") from None
     print("已找到 API 镜像。")
+    if args.amap_weather:
+        return amap_weather(image, original, args.save)
     default = not any([args.siliconflow, args.amap, args.qweather, args.tavily])
     updates = {}
     print("使用合成样例发起真实 API 请求，可能计费。")
