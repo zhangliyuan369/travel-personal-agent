@@ -93,9 +93,60 @@ def probe(image, updates):
     subprocess.run(cmd, input=json.dumps(updates).encode(), check=True, timeout=90)
 
 
+def save_passed(image, original, updates):
+    """Probe independently. Never replace a failing provider's previous settings."""
+    groups = (
+        ("siliconflow", ("SILICONFLOW_API_KEY", "TRAVEL_RAG_PROFILE")),
+        ("amap", ("AMAP_WEB_KEY",)),
+        ("qweather", ("QWEATHER_API_KEY", "QWEATHER_HOST")),
+        ("tavily", ("TAVILY_API_KEY",)),
+    )
+    failed = []
+    passed = []
+    verified = {}
+    selected = [
+        (name, {k: updates[k] for k in fields})
+        for name, fields in groups
+        if fields[0] in updates
+    ]
+    # A different provider's old credential may stay active on partial failure.
+    for _, subset in selected:
+        check_values(original, subset)
+    for name, subset in selected:
+        try:
+            probe(image, subset)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, subprocess.TimeoutExpired):
+                print(name, "预检超时")
+            elif exc.returncode != 1:
+                print(name, "容器退出码", exc.returncode)
+            failed.append(name)
+            continue
+        passed.append(name)
+        verified.update(subset)
+    if verified:
+        save(original, verified)
+        print("已保存通过项", ", ".join(passed), "。常驻服务未重启。", flush=True)
+    if failed:
+        flags = " ".join("--" + name for name in failed)
+        if "siliconflow" in failed:
+            flags += " --profile " + updates["TRAVEL_RAG_PROFILE"]
+        raise SystemExit(
+            "未通过项保留原配置。仅重试这些平台可运行\npython3 scripts/configure_external.py "
+            + flags
+            + " --save-passed"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    saving = parser.add_mutually_exclusive_group()
+    saving.add_argument(
+        "--save-passed",
+        action="store_true",
+        help="按平台独立预检并保存通过项，失败项保持原配置",
+    )
+    saving.add_argument(
         "--save", action="store_true", help="通过后保存到 .env.cloud，不重启服务"
     )
     parser.add_argument(
@@ -123,7 +174,11 @@ def main():
     print("已找到 API 镜像。")
     default = not any([args.siliconflow, args.amap, args.qweather, args.tavily])
     updates = {}
-    print("使用合成样例发起真实 API 请求，可能计费。未通过则不写入。")
+    print("使用合成样例发起真实 API 请求，可能计费。")
+    if args.save_passed:
+        print("各平台独立验证，仅保存通过项。")
+    elif args.save:
+        print("所选平台全部通过后才保存。")
     if args.show_input:
         print("注意：密钥会显示在终端和回滚记录中，请勿共享屏幕或发送输入区域截图。")
     read_key = partial(prompt, show_input=True) if args.show_input else prompt
@@ -138,6 +193,10 @@ def main():
     if args.tavily:
         updates["TAVILY_API_KEY"] = read_key("Tavily API Key", "tvly-")
     check_values(original, updates)
+    print("===== 预检结果（请只复制本行及以下内容） =====", flush=True)
+    if args.save_passed:
+        save_passed(image, original, updates)
+        return
     probe(image, updates)
     if args.save:
         save(original, updates)
@@ -149,6 +208,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except subprocess.CalledProcessError:
+        raise SystemExit("预检失败，本次未写入配置。请查看上方失败阶段。") from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit("预检超时，本次未写入配置。") from None
     except (KeyboardInterrupt, EOFError):
         raise SystemExit("已取消输入。") from None
     except (

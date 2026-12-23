@@ -10,7 +10,7 @@ import httpx
 from .external import External
 from .maps import Amap, MapTransport, PlaceQuery
 from .public_search import SearchQuery, Tavily
-from .qweather import QWeather
+from .qweather import QWeather, WeatherFailure
 from .siliconflow import SiliconFlow
 from .telemetry import Telemetry
 from .weather import WeatherQuery
@@ -46,11 +46,13 @@ async def verify(keys):
                 print(name, "OK", flush=True)
             if keys.qweather:
                 name = "QWeather"
-                forecast = await QWeather(client, keys.host, keys.qweather)(
-                    WeatherQuery(city="杭州")
+                forecast = await QWeather(client, keys.host, keys.qweather, report=print)(
+                    WeatherQuery(city="杭州", region="浙江")
                 )
                 if len(forecast.days) != 5:
-                    raise ValueError("Incomplete forecast")
+                    raise WeatherFailure(
+                        "城市定位", f"杭州未唯一匹配，候选数 {len(forecast.candidates)}"
+                    )
                 print(name, "OK", flush=True)
             if keys.tavily:
                 name = "Tavily"
@@ -58,6 +60,8 @@ async def verify(keys):
                 if not web.results:
                     raise ValueError("No public results")
                 print(name, "OK", flush=True)
+    except WeatherFailure as exc:
+        raise SystemExit(exc.diagnostic) from None
     except httpx.HTTPStatusError as exc:
         raise SystemExit(f"{name} HTTP {exc.response.status_code}") from None
     except Exception:  # noqa: BLE001 - hide credentials, provider payloads and request URLs

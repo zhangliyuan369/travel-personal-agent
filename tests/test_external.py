@@ -533,3 +533,105 @@ def test_image_check_precedes_all_secret_input(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="Docker"):
         config.main()
     assert config.ENV.read_text() == "TRAVEL_TOKEN=old\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "error", "expected"),
+    [
+        ("/lookup", 401, "城市定位 HTTP 401"),
+        ("/lookup", 403, "城市定位 HTTP 403 invalid-host"),
+        ("/lookup", "business", "城市定位 HTTP 200 业务码 402"),
+        ("/lookup", "timeout", "城市定位 请求超时"),
+        ("/lookup", "zone", "城市定位 时区不可用"),
+        ("/current/", 403, "实况 HTTP 403 invalid-host"),
+        ("/current/", "invalid", "实况 HTTP 200 响应不是 JSON"),
+        ("/daily/", 429, "五日预报 HTTP 429"),
+        ("/daily/", 400, "五日预报 HTTP 400 invalid-parameters 参数 days"),
+        ("/daily/", "short", "五日预报 不足五天"),
+        ("/daily/", "date", "五日预报 日期不连续"),
+    ],
+)
+def test_weather_diagnostics_are_safe(monkeypatch, capsys, path, error, expected):
+    import asyncio
+
+    from travel import probe
+
+    def respond(r):
+        if path not in r.url.path:
+            return providers(r)
+        if error == "timeout":
+            raise httpx.ReadTimeout(KEYS.qweather)
+        if error == "invalid":
+            return httpx.Response(200, text=KEYS.qweather)
+        if error == "business":
+            return httpx.Response(200, json={"code": "402", "message": KEYS.qweather})
+        if error in ("short", "date", "zone"):
+            data = providers(r).json()
+            if error == "short":
+                data["days"].pop()
+            elif error == "zone":
+                data["location"][0]["tz"] = "Missing/City"
+            else:
+                data["days"][2] = data["days"][1]
+            return httpx.Response(200, json=data)
+        reason = {403: "invalid-host", 400: "invalid-parameters"}.get(error, KEYS.qweather)
+        return httpx.Response(
+            error,
+            json={
+                "error": {
+                    "type": "https://example.org/#" + reason,
+                    "invalidParams": ["days", KEYS.qweather],
+                    "title": KEYS.host,
+                    "detail": KEYS.qweather,
+                }
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx, "AsyncHTTPTransport", lambda **kwargs: httpx.MockTransport(respond)
+    )
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(probe.verify(External(host=KEYS.host, qweather=KEYS.qweather)))
+    log = capsys.readouterr().out + str(exc.value)
+    assert expected in str(exc.value)
+    assert KEYS.qweather not in log and KEYS.host not in log
+
+
+def test_save_passed_continues_after_failure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    original = (
+        "TRAVEL_TOKEN=kept\nQWEATHER_HOST=old.xy.qweatherapi.com\nQWEATHER_API_KEY=old-key\n"
+    )
+    config.ENV.write_text(original)
+    calls = []
+
+    def simulate(image, values):
+        calls.append(set(values))
+        if "QWEATHER_API_KEY" in values:
+            raise subprocess.CalledProcessError(1, ["docker"])
+
+    monkeypatch.setattr(config, "probe", simulate)
+    with pytest.raises(SystemExit, match="--qweather --save-passed"):
+        config.save_passed(
+            "image",
+            original,
+            {
+                "SILICONFLOW_API_KEY": "model",
+                "TRAVEL_RAG_PROFILE": "bge",
+                "AMAP_WEB_KEY": "maps",
+                "QWEATHER_HOST": KEYS.host,
+                "QWEATHER_API_KEY": "failed-key",
+                "TAVILY_API_KEY": "web",
+            },
+        )
+    assert calls == [
+        {"SILICONFLOW_API_KEY", "TRAVEL_RAG_PROFILE"},
+        {"AMAP_WEB_KEY"},
+        {"QWEATHER_HOST", "QWEATHER_API_KEY"},
+        {"TAVILY_API_KEY"},
+    ]
+    saved = config.ENV.read_text()
+    assert original in saved and "failed-key" not in saved and KEYS.host not in saved
+    assert "TAVILY_API_KEY=web" in saved and "AMAP_WEB_KEY=maps" in saved
+    assert "SILICONFLOW_API_KEY=model" in saved and "TRAVEL_RAG_PROFILE=bge" in saved
+    assert config.ENV.stat().st_mode & 0o777 == 0o600
