@@ -67,19 +67,39 @@ def topics(question: str) -> list[str]:
     ):
         return []
     patterns = {
-        "invoice": "(?:住宿|酒店|宾馆).*(?:发票|票据|凭证|材料)|(?:发票|票据).*住宿",
         "rail": "高铁|火车|动车|铁路",
         "meal": "伙食|餐补|餐费|饭补|吃饭",
         "taxi": "出租车|网约车|打车",
         "flight": "机票|飞机|航班|舱位",
         "deadline": "期限|时限|多久|几天内|截止",
     }
+    # Link receipt words to a subject before merging topics across clauses.
+    lodging = r"住宿|酒店|宾馆|房费|住店|房价"
+    receipt = r"发票|票据|凭证|材料"
+    transport_and_meals = "|".join(v for k, v in patterns.items() if k != "deadline")
+    subjects = f"{lodging}|{transport_and_meals}"
+    fragments = re.split(
+        rf"[。；;？?!！\n，,、]|(?:和|以及|还有|与|及|另外)(?={subjects})", question
+    )
     requested = [key for key, pattern in patterns.items() if re.search(pattern, question)]
-    if not requested or re.search("住宿标准|住宿限额|房费上限|超标|特批", question):
-        if re.search("酒店|住宿|每晚|房费|宾馆|超标|房价|住店", question):
-            requested.append("lodging")
-        if re.search("超标|特批|超过.*标准", question):
-            requested.append("exception")
+    hotel_parts = [part for part in fragments if re.search(lodging, part)]
+    # Preserve "酒店报销，发票怎么交" when there is no competing subject.
+    if any(re.search(receipt, part) for part in hotel_parts) or (
+        hotel_parts and not re.search(transport_and_meals, question) and re.search(receipt, question)
+    ):
+        requested.insert(0, "invoice")
+    explicit_limit = any(
+        re.search(r"限额|上限|最高|最多|多少钱|报多少|超标|特批|超过.*标准", part)
+        or re.search(rf"(?:{lodging}|每晚)(?:费|报销)?标准", part)
+        for part in hotel_parts
+    )
+    hotel_exception = "超标" in question and not re.search(transport_and_meals, question)
+    if explicit_limit or hotel_exception or (
+        not requested and re.search(rf"{lodging}|每晚|超标", question)
+    ):
+        requested.append("lodging")
+    if "lodging" in requested and re.search("超标|特批|超过.*标准", question):
+        requested.append("exception")
     return requested
 
 
