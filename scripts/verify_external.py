@@ -88,7 +88,10 @@ def weather_budget(api):
     print("预算改为 2300 元后超支 160 元，天气复用、幂等重放和回读通过。")
 
 
-def policy_budget(api):
+MODES = {"bge": "bge_m3+bm25+rrf+reranker", "qwen3": "qwen3+bm25+rrf+reranker"}
+
+
+def policy_budget(api, profile="bge"):
     _, steps = plan(
         api,
         {
@@ -101,8 +104,8 @@ def policy_budget(api):
     )
     policy = steps["policy_query"]["result"]
     require(
-        policy["degraded"] is False and policy["mode"] == "bge_m3+bm25+rrf+reranker",
-        "检索已降级或模型组合不符，未通过云端 BGE 验收。",
+        policy["degraded"] is False and policy["mode"] == MODES[profile],
+        "检索已降级或模型组合不符，未通过云端检索验收。",
     )
     require(
         policy["example"]
@@ -121,7 +124,7 @@ def policy_budget(api):
         and option["within_budget"] is True,
         "未正确区分总预算和政策限额。",
     )
-    print("BGE 混合检索和重排通过，示例政策 H01 每晚 400 元，两晚超标 160 元。")
+    print(f"{profile} 混合检索和重排通过，示例政策 H01 每晚 400 元，两晚超标 160 元。")
 
 
 def skill(api, name, **body):
@@ -161,10 +164,10 @@ def web(api):
     print("Tavily 公开搜索通过。")
 
 
-def verify(api):
+def verify(api, profile="bge"):
     for name, check in [
         ("天气与预算", weather_budget),
-        ("政策与预算", policy_budget),
+        ("政策与预算", lambda api: policy_budget(api, profile)),
         ("高德路线", maps),
         ("公开搜索", web),
     ]:
@@ -192,11 +195,11 @@ def main():
     )
     require(
         os.getenv("TRAVEL_WEATHER_PROVIDER") == "amap"
-        and os.getenv("TRAVEL_RAG_PROFILE") == "bge"
+        and os.getenv("TRAVEL_RAG_PROFILE") in MODES
         and all(
             os.getenv(k) for k in ("SILICONFLOW_API_KEY", "AMAP_WEB_KEY", "TAVILY_API_KEY")
         ),
-        "容器尚未加载高德天气、硅基流动 BGE 或 Tavily 配置。",
+        "容器尚未加载高德天气、硅基流动检索或 Tavily 配置。",
     )
     with httpx.Client(
         base_url="http://127.0.0.1:8000",
@@ -205,7 +208,7 @@ def main():
         follow_redirects=False,
         headers={"Authorization": "Bearer " + os.environ["TRAVEL_TOKEN"]},
     ) as api:
-        verify(api)
+        verify(api, os.environ["TRAVEL_RAG_PROFILE"])
 
 
 if __name__ == "__main__":

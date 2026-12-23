@@ -48,9 +48,10 @@ def config():
     )
 
 
-def test_check_live_uses_host_syntax_and_no_values(capsys):
+@pytest.mark.parametrize("profile", ["bge", "qwen3"])
+def test_check_live_uses_host_syntax_and_no_values(capsys, profile):
     ast.parse(Path(probe.__file__).read_text(encoding="utf-8"), feature_version=(3, 6))
-    probe.check_config(config(), "legacy/sqlite")
+    probe.check_config({**config(), "TRAVEL_RAG_PROFILE": profile}, "legacy/sqlite")
     output = capsys.readouterr().out
     assert "sqlite" in output and "private-marker" not in output
 
@@ -62,6 +63,7 @@ def test_check_live_uses_host_syntax_and_no_values(capsys):
         ("other", {}),
         ("legacy/sqlite", {"TRAVEL_ACCOUNTS": "[]"}),
         ("legacy/sqlite", {"SILICONFLOW_API_KEY": ""}),
+        ("legacy/sqlite", {"TRAVEL_RAG_PROFILE": "unknown"}),
         ("legacy/sqlite", {"TRAVEL_TRACING": "0"}),
         ("legacy/sqlite", {"TRAVEL_WEATHER_PROVIDER": "auto"}),
     ],

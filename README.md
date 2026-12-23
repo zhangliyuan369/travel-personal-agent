@@ -2,7 +2,7 @@
 
 **V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
-[V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [本地验证记录](docs/verification-2026-12-23.md)
+[V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [部署与验证记录](docs/verification-2026-12-23.md) · [云端检索模型评测](docs/rag-evaluation.md)
 
 [外部 API 配置与模型对照](docs/external-services.md)　支持硅基流动、高德地图与天气、和风天气与 Tavily。
 
@@ -69,17 +69,11 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 }
 ```
 
-### 可选的 BGE 混合检索
+### 云端嵌入与重排
 
-默认使用本地 BM25。需要对照向量检索时，在已激活的虚拟环境中运行以下命令。[下载脚本](examples/download_bge.py) 从 Hugging Face 下载固定版本的 BGE-M3 和 bge-reranker-v2-m3 量化 ONNX 文件及分词器，共约 1.17 GB，按 SHA-256 校验。仓库不包含模型权重。
+服务没有配置 `SILICONFLOW_API_KEY` 时使用 BM25 词法检索。配置后通过硅基流动进行向量检索和重排。`TRAVEL_RAG_PROFILE=bge` 使用当前已验收的 BGE 组合，`qwen3` 使用 Qwen3 Embedding 8B 和 Qwen3 Reranker 8B。模型异常时在同一授权范围内回退 BM25 并标记 `degraded=true`。默认部署和云端回归无需本地模型或权重下载。历史离线实验入口独立保留。
 
-```bash
-python -m pip install -e ".[dev,rag]"
-python examples/download_bge.py models
-python evals/policy_cases.py --models models
-```
-
-PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / Linux 设置 `export TRAVEL_BGE_DIR="$PWD/models"`。再次运行示例或重启服务，查看 `mode`、`searches` 和 `degraded`。显式配置的文件缺失会导致启动失败。推理异常时在相同的授权范围内退回 BM25，并标记降级。要运行真实模型测试，请另将 `TRAVEL_TEST_BGE_DIR` 指向同一目录。
+[40 题专项评测](docs/rag-evaluation.md)分别对照嵌入和重排，记录首轮召回、排序、补检、引用、拒答与耗时。在已安装项目的环境运行 `python -m evals.rag` 只测 BM25，无外部调用。云端对照需要显式选择，可能计费。
 
 ### 证据与权限
 
@@ -89,9 +83,9 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 - 规则识别问题主题，直接引用条款并用 Decimal 核算金额。住宿条款应明确写出“住宿费上限为每人每晚 400 元”这类唯一金额。证据缺失、同主题适用条款重叠、住宿跨越版本边界时停止给出报销结论。系统不执行审批。对任意格式的企业制度仍需人工整理和验证。
 - 住宿政策查询先于相关核算与比价。用户自定的上限更严时取较低值。政策金额不会写回用户输入，每次新请求重新查询。同键重放保留历史回执，读取时重新核对用户权限与政策范围。
 
-### 检索对照结果
+### 历史检索对照结果
 
-[30 条固定开发用例](evals/policy_cases.py)中有 22 道可回答问题，共标注 25 个目标条款，其余 8 道预期拒答。首轮按条款号与版本计分，补检后比较完整证据集合。
+以下记录来自旧开发集，未使用本次云端四组对照。[30 条固定开发用例](evals/policy_cases.py)中有 22 道可回答问题，共标注 25 个目标条款，其余 8 道预期拒答。首轮按条款号与版本计分，补检后比较完整证据集合。
 
 | 方法 | 首条命中的问题数 | 首轮 Recall@4 | 最多补检一次后证据集合完全匹配 | 正确拒答 |
 | --- | --- | --- | --- | --- |
@@ -418,16 +412,15 @@ Qwen3.7 Flash 首次运行新增的 12 个场景时通过 10 个。两个失败�
 
 ## 端到端回归与 Langfuse 评分
 
-从仓库根目录运行以下命令。首条评测命令在进程内启动 FastAPI，用临时 SQLite、固定的天气响应、示例政策和规则解析完成整套回归。后两条命令分别复跑单个场景和启用上文已下载的 BGE 模型。
+从仓库根目录运行以下命令。首条评测命令在进程内启动 FastAPI，用临时 SQLite、固定的天气响应、示例政策和规则解析完成整套回归。最后一条命令只复跑单个场景。
 
 ```bash
 python -m pip install -e ".[dev,trace]"
 python -m evals.e2e --report var/evals/latest.json
 python -m evals.e2e --case policy_followup
-python -m evals.e2e --models models --report var/evals/hybrid.json
 ```
 
-最后一条需要额外安装 `.[rag]`。每个场景有独立数据库，整套混合检索评测共享模型实例。用 `--models` 明确指定模型目录，运行时降级到 BM25 会记为轨迹错误。评测命令不读取生产数据库、模型服务或天气服务配置。
+每个场景有独立数据库。评测命令不读取生产数据库、模型服务或天气服务配置。
 
 [场景定义](evals/scenarios.py)覆盖 16 个任务、34 次计划请求。包含五项技能联合调用、预算边界、报价追问、政策失效、偏好覆盖、行程冲突修复、天气重试与限流，以及重复请求、旧版本写入和跨用户访问。以 `request_replay` 为例，第二轮应取回与第一轮相同的回执，实际工具调用为零，数据库仍只有一个版本。第三轮沿用同一请求键但修改内容，应返回 409，且不引入新记录。
 

@@ -42,9 +42,9 @@ def check_config(env, active):
     require(not missing, "缺少验收配置 " + ", ".join(missing))
     require(
         env.get("TRAVEL_WEATHER_PROVIDER") == "amap"
-        and env.get("TRAVEL_RAG_PROFILE") == "bge"
+        and env.get("TRAVEL_RAG_PROFILE") in ("bge", "qwen3")
         and env.get("TRAVEL_TRACING") == "1",
-        "验收要求高德天气、BGE 和追踪开关。",
+        "验收要求高德天气、云端 BGE 或 Qwen3 以及追踪开关。",
     )
     print("单用户验收配置齐全，任务库 " + journal + "。尚未验证凭据或外部服务。")
 

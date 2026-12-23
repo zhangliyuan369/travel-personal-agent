@@ -218,12 +218,7 @@ def from_env() -> FastAPI:
             model, os.environ["TRAVEL_MODEL_KEY"], os.environ.get("TRAVEL_MODEL_URL")
         )
     path = Path(os.environ.get("TRAVEL_DB", "var/travel.sqlite3"))
-    models = None
     external = External.from_env()
-    if not external.siliconflow and (model_dir := os.getenv("TRAVEL_BGE_DIR")):
-        from .bge import BGE
-
-        models = BGE(Path(model_dir))
     return create_app(
         path,
         directory or {token: "local"},
@@ -231,7 +226,7 @@ def from_env() -> FastAPI:
         tracing_from_env(),
         external=external,
         journal_dsn=dsn if backend == "postgres" else None,
-        policies=PolicyService(models=models, scopes=directory.scopes if directory else None),
+        policies=PolicyService(scopes=directory.scopes if directory else None),
         preferences=Preferences(
             path, os.getenv("TRAVEL_POSTGRES_DSN"), os.getenv("TRAVEL_REDIS_URL")
         ),

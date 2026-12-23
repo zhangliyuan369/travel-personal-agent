@@ -2,11 +2,29 @@
 
 [架构基线](architecture-v3.md) · [迁移矩阵](capability-migration-matrix.md) · [云端验收手册](release-validation.md) · [历史模型实验](evaluation-v2.md)
 
-本次在隔离 Linux 工作区验证。应用代码基于 [1bac8ab](https://github.com/zhangliyuan369/travel-personal-agent/blob/1bac8ab13b0249ae6bdbeb20dca72e849d41e171/backend/src/travel/policy.py)，相对 84fc1af 仅政策主题识别有变化。本次变更增加验收程序、测试与文档。没有对云主机执行发布、系统更新、凭据变更或数据迁移。
+## 单用户云端验收
 
-## 实验条件
+依据部署者提供的服务器终端记录。先通过 `check-live`，创建本机备份，再完成 `up`、`verify-state`、`verify-live`、`verify-tool`。日志未包含源代码提交号，不能将本次结果绑定到之后的提交。原始日志、主机标识、追踪 ID 和备份目录不在仓库保存。
 
-Python 3.12.16、AgentScope 2.0.13、OR-Tools 9.15.6755、FastAPI 0.168.4、Pydantic 2.14.4。独立临时 PostgreSQL 16.2、Redis 6.2.14，仅监听回环。Compose 目标为 Redis 7，所以仍需验证目标版本。SDK 测试使用预设模型输出。天气 HTTP 与外部服务集成使用受控响应。下列数据均不代表生产可用性或在线成功率。
+| 探针 | 本次直接观测 | 未覆盖 |
+| --- | --- | --- |
+| 部署与存储 | 三个容器健康，偏好表可读，Redis 独立键读写、TTL、清理通过。任务库为 SQLite，核对两条回执、历史重放、同键异参和旧版本写入的 409 | 备份恢复演练、生产任务迁移至 PostgreSQL、多副本容灾、执行途中恢复 |
+| 天气与费用 | 高德杭州实况和四天预报可读。初始结余 540 元，预算调至 2300 元后超支 160 元，天气复用、重放和回读通过 | 大规模并发、真实交通和酒店交易 |
+| 政策与费用 | 硅基流动 BGE 混合检索和重排，H01 每晚 400 元，两晚各 480 元，合计住宿超标 160 元 | 与前一行的总预算超支分属两个计算。单题通过无法估计检索质量 |
+| 外部服务 | 高德地点匹配、驾车耗时、Tavily 公开搜索均通过。JevModel 公开文档 HTTP 200 | 后者未验证鉴权或推理 |
+| 模型与工具 | 千问预算核算回执显示住宿 960 元、总计 2460 元、结余 540 元。Langfuse 回读模型为 `qwen3.7-flash`。另一次 `/ask` 请求验证单工具选择和 AgentScope Toolkit 执行 | 各探针使用不同合成请求。未测一句话联合完成所有技能的成功率 |
+
+## 验收后的候选变更
+
+[40 题检索对照](rag-evaluation.md)实跑 BM25，旧 30 题复测一致。隔离 PostgreSQL 16.2 与 Redis 6.2.14 下全量 374 项通过，跳过 1 项需要本地模型的旧测试。另运行两次 Uvicorn 启动，验证跨重启偏好读取、缓存回填、计划回读和幂等重放。四组云端模型使用模拟 HTTP 检查路由、计量和降级中止，Docker 命令通过替身验证。未在此环境构建新版镜像或调用付费检索接口，尚未在常驻服务切换模型。
+
+## 更早的隔离基线
+
+在隔离 Linux 工作区验证。应用代码基于 [1bac8ab](https://github.com/zhangliyuan369/travel-personal-agent/blob/1bac8ab13b0249ae6bdbeb20dca72e849d41e171/backend/src/travel/policy.py)，相对 84fc1af 仅政策主题识别有变化。本次变更增加验收程序、测试与文档。没有对云主机执行发布、系统更新、凭据变更或数据迁移。
+
+### 实验条件
+
+Python 3.12.16、AgentScope 2.0.13、OR-Tools 9.15.6755、FastAPI 0.168.4、Pydantic 2.14.4。独立临时 PostgreSQL 16.2、Redis 6.2.14，仅监听回环。Compose 目标为 Redis 7，此前的隔离实验没有覆盖该版本。SDK 测试使用预设模型输出。天气 HTTP 与外部服务集成使用受控响应。下列数据均不代表生产可用性或在线成功率。
 
 | 证据 | 结果 | 边界 |
 | --- | --- | --- |
@@ -21,17 +39,18 @@ Python 3.12.16、AgentScope 2.0.13、OR-Tools 9.15.6755、FastAPI 0.168.4、Pyda
 | [排程专项](../evals/itinerary_cases.py) | 固定种子 8，336 例可行，164 例不可行，500/500 与独立枚举一致 | 单日 2–6 个活动，给定完整有向通勤。判定可行性和最多可安排活动数，不涵盖城市间真实交通或任意规模 |
 | 脚本与格式 | Bash 语法、变更的 Python 文件 Ruff 检查与格式通过，模拟 Docker 命令检查配置分支 | 预检通过 Python 3.6 语法解析，在 Python 3.12 运行。未启动实际 Docker Compose |
 
-跳过的是 tests/test_policy.py 的 test_real_model_inference。固定权重下载返回 HTTP 504。运行云端混合检索需另验 SiliconFlow，不能把本地词法结果作为外部模型效果。
+跳过的是 tests/test_policy.py 的 test_real_model_inference。当时固定权重下载返回 HTTP 504。新版默认回归不再依赖本地模型。
 
 ## 可复现路径
 
-在已安装项目及 dev、agent、trace、memory 依赖的隔离环境运行。完整存储测试需要设置 TRAVEL_TEST_POSTGRES_DSN 和 TRAVEL_TEST_REDIS_URL，二者必须仅指向一次性测试服务。缺少这些服务时检查跳过项。使用仓库的完整云检查脚本另需本地 BGE 权重。
+在已安装项目及 dev、agent、trace、memory 依赖的隔离环境运行。完整存储测试需要设置 TRAVEL_TEST_POSTGRES_DSN 和 TRAVEL_TEST_REDIS_URL，二者必须仅指向一次性测试服务。缺少这些服务时检查跳过项。当前云检查脚本会排除历史本地模型推理用例。
 
 ```bash
 python -m pytest -q -rs
 python -m pytest -q tests/test_trip_decision.py tests/test_verify_release.py
 python -m evals.itinerary_cases --count 500 --seed 8
 python -m evals.policy_cases
+python -m evals.rag
 python -m evals.e2e
 python -m evals.e2e --suite v2 --split dev --workers 4
 ```
@@ -42,4 +61,4 @@ python -m evals.e2e --suite v2 --split dev --workers 4
 
 仓库记录的旧候选 d3f1720 使用真实千问，在同一份合成开发集上由旧基线 256/300 变为 296/300。新增 42、回退 2，净增 40。两组分别只跑一次。后续只选失败子集的稳定性实验为 9/12，4 道题中只有 1 道连续三次通过。样本有选择偏差。
 
-本次纯规则结果与历史模型结果来自不同实现版本，不能相减当作模型增益。下一轮在同一代码、数据摘要、外部响应和重试预算下做配对实验。先验证常驻模型、工具、政策检索和追踪，再冻结候选，单独报告留出集。
+本次纯规则结果与历史模型结果来自不同实现版本，不能相减当作模型增益。下一轮在同一代码、数据摘要、外部响应和重试预算下做配对实验。常驻模型、工具、政策检索和追踪的本次探针结果见上文。冻结候选后单独报告留出集。

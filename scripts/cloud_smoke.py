@@ -75,7 +75,6 @@ def verify(directory):
         "TRAVEL_DB": str(Path(directory) / "journal.sqlite3"),
         "TRAVEL_POSTGRES_DSN": os.environ["TRAVEL_TEST_POSTGRES_DSN"],
         "TRAVEL_REDIS_URL": os.environ["TRAVEL_TEST_REDIS_URL"],
-        "TRAVEL_BGE_DIR": os.environ["TRAVEL_TEST_BGE_DIR"],
     }
     preferences = "/api/v1/preferences"
     plans = "/api/v1/plans"
@@ -122,12 +121,12 @@ def verify(directory):
         )
         assert (
             result["nightly_cap"] == "400"
-            and "rrf" in result["mode"]
+            and result["mode"] == "bm25"
             and not result["degraded"]
         )
         cache.close()
     print(
-        "Uvicorn restart, auth, PostgreSQL, Redis refill, receipt replay and hybrid retrieval passed"
+        "Uvicorn restart, auth, PostgreSQL, Redis refill, receipt replay and lexical retrieval passed"
     )
 
 

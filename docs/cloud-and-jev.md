@@ -1,24 +1,24 @@
 # 在云端运行测试与 Jev 路由实验
 
-[项目首页](../README.md) · [分层会话评测](stratified-evaluation.md) · 2026-12-22
+[项目首页](../README.md) · [分层会话评测](stratified-evaluation.md) · 2026-12-23
 
 ## 云端开发与回归
 
-在 Linux x86-64 云工作区使用普通用户，准备 Bash、uv、Python 3.12 和可访问 Python 包及 Hugging Face 的网络。在仓库根目录运行
+在 Linux x86-64 云工作区使用普通用户，准备 Bash、uv、Python 3.12 和可安装 Python 依赖的网络。在仓库根目录运行
 
 ```bash
 bash scripts/cloud_check.sh
 ```
 
-[脚本](../scripts/cloud_check.sh)创建临时 Python 环境，校验并复用 models/ 下的 BGE-M3、重排模型与分词器。首次下载共约 1.17 GB。临时 PostgreSQL 和 Redis 使用随机密码，只监听本机。脚本运行所有测试，发现跳过项也会报错，随后执行 30 条政策问答对照。测试结束会清理临时服务、数据库和虚拟环境，保留模型文件。完整检查无需 Docker 或模型 API 密钥。
+[脚本](../scripts/cloud_check.sh)创建临时 Python 环境、仅监听回环的 PostgreSQL 和 Redis。自动测试排除历史本地模型推理用例，其他跳过项会报错。接着执行进程重启测试、30 题旧回归和 40 题新开发集的 BM25 路径。结束后清理临时服务、数据库和虚拟环境。无需 Docker、权重或模型 API 密钥。付费的[云端检索实验](rag-evaluation.md)独立执行。
 
 2026-12-21 补测有 208 项通过，0 项跳过，2 条 Python 弃用警告。混合检索找齐 22 题证据，8 题正确拒答，未发生降级。另启动一次临时 Uvicorn 服务，使用真实千问配置验证费用追问，并在同一实例检查偏好写入、缓存 TTL 和杭州政策混合检索。脚本内的自动测试不调用付费 API。
 
 ## 常驻服务的边界
 
-当前脚本只用于测试。若要连续提供服务，可先在一台有持久盘的云主机上运行单实例 FastAPI，BGE 权重放在该主机，复用云端千问和 Langfuse。给 PostgreSQL 和 Redis 配置独立私网地址。应用启动时读取 TRAVEL_BGE_DIR、TRAVEL_POSTGRES_DSN 和 TRAVEL_REDIS_URL，带 TEST 的变量只供测试使用。
+常驻服务的部署方式见[单机手册](single-host.md)。使用云端千问和硅基流动，无需在主机上保存权重。带 TEST 的存储变量只供隔离测试使用。
 
-当前 PostgreSQL 只保存长期酒店偏好，Redis 缓存这些偏好。TRAVEL_DB 指向的 SQLite 仍保存计划、版本和幂等回执，必须保留在持久卷上。部署多副本前先迁移共享状态。当前 from_env 只将一个服务令牌映射到同一个用户，接入多用户前需要独立身份和权限映射。
+[已验收的单用户实例](verification-2026-12-23.md)用 PostgreSQL 保存长期酒店偏好，Redis 缓存偏好，SQLite 保存任务回执。可选的 PostgreSQL 任务库和多用户路径需要各自迁移和验收。不得因偏好表可读而删除现有 SQLite 持久卷。
 
 ## Jev 意图路由影子评测
 

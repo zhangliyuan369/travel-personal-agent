@@ -14,7 +14,7 @@ docker compose version
 bash scripts/deploy.sh network
 ```
 
-最后一条只访问 JevModel 公开文档页，不发送密钥。HTTP 200 只能表明文档页面可达。若返回 403，先核查网络，暂缓 Jev 实验。基础服务不依赖 Jev。主机还需要访问 Docker Hub、Debian 软件源、PyPI 和 Hugging Face。先验证网络和实际费用，再决定是否长期使用该地域。
+最后一条只访问 JevModel 公开文档页，不发送密钥。HTTP 200 只能表明文档页面可达。若返回 403，先核查网络，暂缓 Jev 实验。基础服务不依赖 Jev。主机还需要访问 Docker Hub、Debian 软件源、PyPI 及启用的外部 API。先验证网络和实际费用，再决定是否长期使用该地域。
 
 ## 启动
 
@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 
 [部署脚本](../scripts/deploy.sh)在首次启动时生成权限为 600 的 .env.cloud，分别为接口、PostgreSQL、Redis 生成随机凭据。再次执行会复用原文件。已有数据卷却丢失配置时应先恢复原文件。不要在聊天、流水线或公开日志中输出该文件或展开后的 Compose 配置。
 
-[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。默认本地推理模式先检查并补齐约 1.17 GB 的模型文件，再启动一个 Uvicorn 进程。脚本等待健康检查，单用户模式验证偏好接口，多用户模式验证旧令牌被拒绝，最长等待 20 分钟。启用下载的模型后，首次启动速度取决于网络。若超时，查看状态和日志后再决定是否重启。
+[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。服务直接启动一个 Uvicorn 进程，不依赖本地模型。脚本等待健康检查，单用户模式验证偏好接口，多用户模式验证旧令牌被拒绝，最长等待 20 分钟。若超时，查看状态和日志后再决定是否重启。
 
 ```bash
 docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail=60 api
@@ -36,7 +36,7 @@ docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail
 
 ## 可选服务
 
-[外部 API 配置与模型对照](external-services.md)介绍如何在小内存主机启用云端向量检索、重排、地点及路线查询、天气预报与公开搜索。配置硅基流动后服务启动时跳过本地权重下载。
+[外部 API 配置与模型对照](external-services.md)介绍如何在小内存主机启用云端向量检索、重排、地点及路线查询、天气预报与公开搜索。未配置硅基流动时使用 BM25。新版不再挂载旧的 bge 卷，更新不会主动删除它。
 
 已启动单机服务且有 sudo 权限时，可运行 `python3 scripts/configure_cloud.py <Langfuse项目ID>`（将尖括号及其中的文字替换为实际 ID）。按提示分别输入千问、Langfuse 和 JevModel 密钥。脚本使用百炼北京地域的 qwen3.7-flash 和 Langfuse 美国区，保留其他配置，只更新 API 容器并查询本机健康状态。健康状态仅反映功能开关，外部服务需要另行验证。JevModel 密钥保存在 .env.cloud 中，仅供显式启动的 `bash scripts/jev_cloud.sh --live` 评测使用，环境变量优先。
 
@@ -84,7 +84,6 @@ sudo docker exec -i travel-agent-api-1 python - --diagnose < scripts/verify_clou
 | --- | --- | --- |
 | 长期酒店偏好 | PostgreSQL 的 pgdata 卷 | 定期导出数据库并验证恢复 |
 | 计划、短期历史、幂等回执 | 默认在 journal 卷，可迁入 pgdata | 切换前保留 SQLite 快照，切换后纳入 PostgreSQL 备份 |
-| BGE 权重、分词器 | bge 卷 | 可重新下载，按固定摘要校验 |
 | 偏好缓存 | Redis 内存 | 丢失后从 PostgreSQL 回填 |
 
 停止服务并保留卷用 `bash scripts/deploy.sh stop`。更新前备份数据库、回执和配置，核对当前分支后执行 `git pull --ff-only`，再执行 `bash scripts/deploy.sh up`。删除主机时本机卷也可能丢失，需保留异机备份。未迁移 SQLite 前不要启动多个 API 副本。
@@ -145,4 +144,4 @@ TRAVEL_ACCOUNTS='[{"tenant":"demo","user":"alice","token_sha256":"ALICE_DIGEST",
 
 ## 验证范围
 
-在开发工作区通过 Compose 配置解析，核对了端口、内部网络、依赖健康检查和重复初始化。另用 `bash scripts/cloud_check.sh` 在隔离环境启动真实 PostgreSQL、Redis 和 BGE，验证 208 项测试、30 条政策问题，并在 [Uvicorn 重启测试](../scripts/cloud_smoke.py) 中检查未授权访问、偏好存储、缓存回填、历史计划和幂等重放。该工作区没有可用的 Docker 守护进程，尚未实际构建并启动这组容器。
+2026-12-23 单机部署已通过[常驻服务探针](verification-2026-12-23.md)，包括千问、硅基流动 BGE、高德、Tavily 和 Langfuse 回读。去除镜像内本地推理依赖和引入新评测均在该次验收之后，需在下一次发布重新验证。常规回归用临时 PostgreSQL 和 Redis，以及 [Uvicorn 重启测试](../scripts/cloud_smoke.py)检查未授权访问、偏好存储、缓存回填、历史计划和幂等重放。

@@ -4,8 +4,6 @@
 !backend/src/
 !backend/src/travel/
 !backend/src/travel/**
-!examples/
-!examples/download_bge.py
 **/__pycache__/
 **/*.pyc
 **/.env*

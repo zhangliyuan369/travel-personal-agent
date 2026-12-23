@@ -48,7 +48,6 @@ services:
         condition: service_healthy
     volumes:
       - journal:/var/lib/travel
-      - bge:/opt/travel/models
     environment:
       TRAVEL_TOKEN: ${TRAVEL_TOKEN:?Run scripts/deploy.sh init}
       TRAVEL_AUTH_MODE: ${TRAVEL_AUTH_MODE:-legacy}
@@ -64,7 +63,6 @@ services:
       QWEATHER_HOST: ${QWEATHER_HOST:-}
       QWEATHER_API_KEY: ${QWEATHER_API_KEY:-}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
-      TRAVEL_BGE_DIR: /opt/travel/models
       TRAVEL_MODEL: ${TRAVEL_MODEL:-}
       TRAVEL_MODEL_KEY: ${TRAVEL_MODEL_KEY:-}
       TRAVEL_MODEL_URL: ${TRAVEL_MODEL_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
@@ -76,7 +74,6 @@ services:
       - sh
       - -ec
       - |
-        if [ -z "$$SILICONFLOW_API_KEY" ]; then python /app/download_bge.py "$$TRAVEL_BGE_DIR"; fi
         exec python -m uvicorn travel.main:from_env --factory --host 0.0.0.0 --port 8000 --workers 1 --no-proxy-headers
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).close()"]
@@ -90,4 +87,3 @@ networks:
 volumes:
   pgdata:
   journal:
-  bge:
