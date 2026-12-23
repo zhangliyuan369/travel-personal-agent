@@ -2,6 +2,8 @@
 
 **V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
 
+[外部 API 配置与模型对照](docs/external-services.md)　支持硅基流动、高德、和风天气与 Tavily。
+
 [单机云部署](docs/single-host.md)　准备好 Docker 和 Compose 后，可在云主机终端运行 `bash scripts/deploy.sh up`。
 
 [云端完整测试与 Jev 意图路由实验](docs/cloud-and-jev.md)　Linux 云工作区可运行 `bash scripts/cloud_check.sh`，无需在个人电脑上启动数据库。
@@ -238,7 +240,7 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 - `GET /api/v1/plans/{run_id}` 获取最新版本。同键同内容重发返回原回执，旧版本修改或同键不同内容返回 409。预算聊天与多意图请求的键空间相互独立。
 - updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget、itinerary、policy_question。新意图追加到原任务，空值不清除历史字段。支持 weather_query、trip_compare、budget_estimate、itinerary_plan、policy_query。变更酒店名单请在 updates 中提供完整 hotel_names。
 - 日期支持今天、明天、后天、下周一至下周日以及 YYYY-MM-DD，按北京时间在该轮解析后固定。天气以目的地当地日历日匹配。指定日期未指定天数时只取当天，未指定日期时展示当前情况和五日预报。地点、出发日期和天数均未变化时，天气结果可在同一北京时间自然日内复用 30 分钟。
-- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在数据库写事务中等待模型和天气服务。尚未接入自动订票、实时酒店询价或地图服务。
+- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在数据库写事务中等待模型和天气服务。高德地点与驾车查询通过单项技能提供，尚未接入自动订票或实时酒店询价。
 
 ## 任务依赖、失败与重算
 
@@ -313,6 +315,9 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 | itinerary_plan | 上文 itinerary 内的字段，加上 start_date 和 days | 每项活动的日期、起止时间及前序通勤，或待补信息和冲突原因 |
 | policy_query | 城市 city、日期 as_of、问题 question，可选 hotels 和 nights | 适用条款、版本、住宿标准与超标额，或无法判断的原因 |
 | weather_query | 城市 city，可选省州 region | 当地当前天气和从当地当天起连续五天的预报，包括时区、时间和来源 |
+| place_search | city、keyword | 高德地点候选和编号，需配置 AMAP_WEB_KEY |
+| driving_route | city、origin、destination，可选 origin_id、destination_id | 高德驾车距离和单向通勤分钟数 |
+| web_search | query | Tavily 公开网页摘要，只支持显式调用 |
 
 例如，name 填 `trip_compare`，提交以下内容。
 
@@ -331,13 +336,13 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 {"city":"杭州","region":"浙江"}
 ```
 
-天气调用把城市名发送给 [Open-Meteo 地理编码](https://open-meteo.com/en/docs/geocoding-api)，在服务端按省州过滤前三个候选，再将坐标发送给 [Open-Meteo 天气服务](https://open-meteo.com/en/docs)。优先使用中文地名。没有唯一匹配时返回 WAITING_INPUT，核对 candidates 后重新提交完整参数。该接口不记忆上次的地点。请结合返回的当地时间与日期阅读数据。服务不可用或数据不完整返回 502，超时返回 504。
+未启用和风天气时，天气调用把城市名发送给 [Open-Meteo 地理编码](https://open-meteo.com/en/docs/geocoding-api)，在服务端按省州过滤前三个候选，再将坐标发送给 [Open-Meteo 天气服务](https://open-meteo.com/en/docs)。优先使用中文地名。没有唯一匹配时返回 WAITING_INPUT，核对 candidates 后重新提交完整参数。该接口不记忆上次的地点。请结合返回的当地时间与日期阅读数据。服务不可用或数据不完整返回 502，超时返回 504。
 
 ## 使用 AgentScope 选择一个技能
 
 配置下文的模型后，`POST /api/v1/ask` 接受单条只读问题，例如 `{"message":"浙江杭州这五天天气如何？"}`。此入口会向模型服务发送本轮问题，每次请求都可能产生费用。服务先筛选授权工具，再通过 AgentScope Toolkit 生成可见工具列表。模型只负责提出一次调用，应用核对参数后执行工具并直接返回结构化结果。模型没有选择工具或提出多个调用时返回 422。未配置模型时返回 503，可改用上面的直接调用。
 
-这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可直接调用五个技能。/ask 仅开放天气、预算与比价。排程约束必须由结构化输入或已支持的文本句式提供。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
+这两个入口不读取历史记录。多意图对话请用 /api/v1/plans。仅需连续补充或修改预算请使用 `/api/v1/chat`。默认本机身份可直接调用五个技能。/ask 默认开放天气、预算与比价，启用高德后增加地点和驾车查询。排程约束必须由结构化输入或已支持的文本句式提供。嵌入应用时可向 create_app 传入 grants，按服务端用户标识指定允许的技能集合，未列出的用户没有权限。工具查询和执行共用同一份授权配置。
 
 ## 可选的 AgentScope 文本提取
 

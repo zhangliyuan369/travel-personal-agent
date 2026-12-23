@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from .budget import Budget
 from .extraction import UnsupportedInput, check_budget_source
+from .maps import PlaceQuery, RouteQuery
 from .registry import Registry, Skill, SkillFailure
 from .usage import record_usage
 from .weather import WeatherQuery
@@ -55,6 +56,7 @@ def as_toolkit(registry: Registry, allowed: frozenset[str]) -> Toolkit:
 
 
 PROMPT = """你是只读差旅助手。只调用一个适合本次请求的工具，不要编造缺失字段。
+高德地点查询的城市、关键词、驾车起终点必须来自原文，不得生成地点编号。
 天气只支持当天起五天，city 和 region 必须来自用户原文。
 金额单位为人民币元。limit 为总预算，nights 是明确住宿晚数，不能根据天数推算。
 other_total 只接受明确的全程非住宿合计。酒店按每晚房价填写，nightly_cap 为每晚住宿标准。
@@ -64,7 +66,7 @@ other_total 只接受明确的全程非住宿合计。酒店按每晚房价填�
 async def ask_one(model, registry: Registry, allowed: frozenset[str], message: str) -> dict:
     """Use the model for one selection only. Return verified tool data without prose rewriting."""
     # Schedule constraints must come from explicit fields or the verified grammar.
-    allowed = allowed - {"itinerary_plan", "policy_query"}
+    allowed = allowed - {"itinerary_plan", "policy_query", "web_search"}
     toolkit = as_toolkit(registry, allowed)
     schemas = await toolkit.get_tool_schemas()
     if not schemas:
@@ -96,6 +98,18 @@ async def ask_one(model, registry: Registry, allowed: frozenset[str], message: s
             args = skill.inputs.model_validate_json(call.input)
             if isinstance(args, Budget):
                 check_budget_source(args, message)
+            elif isinstance(args, (PlaceQuery, RouteQuery)):
+                if any(
+                    value not in message
+                    for value in args.model_dump(exclude_none=True).values()
+                ):
+                    raise UnsupportedInput()
+                if isinstance(args, RouteQuery) and (
+                    args.origin_id
+                    or args.destination_id
+                    or message.find(args.origin) >= message.rfind(args.destination)
+                ):
+                    raise UnsupportedInput()
             elif isinstance(args, WeatherQuery):
                 if args.city not in message or (args.region and args.region not in message):
                     raise UnsupportedInput()

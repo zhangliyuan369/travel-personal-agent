@@ -4,7 +4,10 @@ import asyncio
 
 from .budget import Assessment, Budget, Comparison, Ranking, assess, compare, rank
 from .itinerary import ItineraryInput, ItineraryResult, solve
+from .maps import Amap, PlaceQuery, Places, Route, RouteQuery
 from .policy import PolicyQuery, PolicyResult, PolicyService
+from .public_search import SearchQuery, SearchResults, Tavily
+from .qweather import QWeather
 from .registry import Registry, Skill
 from .telemetry import Telemetry
 from .weather import Forecast, OpenMeteo, WeatherQuery
@@ -23,11 +26,27 @@ async def _schedule(args: ItineraryInput) -> ItineraryResult:
 
 
 DEFAULT_ACCESS = frozenset(
-    {"budget_estimate", "trip_compare", "weather_query", "itinerary_plan", "policy_query"}
+    {
+        "budget_estimate",
+        "trip_compare",
+        "weather_query",
+        "itinerary_plan",
+        "policy_query",
+        "place_search",
+        "driving_route",
+        "web_search",
+    }
 )
 
 
-def build_registry(tracing: Telemetry, weather: OpenMeteo, policies: PolicyService) -> Registry:
+def build_registry(
+    tracing: Telemetry,
+    weather: OpenMeteo | QWeather,
+    policies: PolicyService,
+    *,
+    maps: Amap | None = None,
+    web: Tavily | None = None,
+) -> Registry:
     registry = Registry(tracing)
     registry.register(
         Skill(
@@ -79,4 +98,36 @@ def build_registry(tracing: Telemetry, weather: OpenMeteo, policies: PolicyServi
             needs_owner=True,
         )
     )
+    if maps:
+        registry.register(
+            Skill(
+                "place_search",
+                "按中国城市和关键词检索高德地图地点。",
+                PlaceQuery,
+                Places,
+                maps.search,
+                timeout=6,
+            )
+        )
+        registry.register(
+            Skill(
+                "driving_route",
+                "查询同城两个明确地点之间的驾车距离和预计分钟数。",
+                RouteQuery,
+                Route,
+                maps.driving,
+                timeout=11,
+            )
+        )
+    if web:
+        registry.register(
+            Skill(
+                "web_search",
+                "显式检索公开网页，仅返回来源和摘要。",
+                SearchQuery,
+                SearchResults,
+                web,
+                timeout=6,
+            )
+        )
     return registry

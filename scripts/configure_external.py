@@ -1,0 +1,124 @@
+"""Verify selected external services in a disposable container before saving keys."""
+
+import argparse
+import getpass
+import json
+import os
+import re
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+if __package__:
+    from .configure_cloud import ENV, prompt, save
+else:
+    from configure_cloud import ENV, prompt, save
+
+
+def check_values(original, updates):
+    occupied = set()
+    for line in original.splitlines():
+        name, _, value = line.partition("=")
+        name = name.strip()
+        if name.endswith(("_KEY", "_TOKEN", "_PASSWORD")) and name not in updates:
+            occupied.add(value.strip().strip("\"'"))
+    keys = [k for name, k in updates.items() if name.endswith("_KEY")]
+    if len(keys) != len(set(keys)) or occupied.intersection(keys):
+        raise SystemExit("不能在不同平台复用相同的密钥。")
+    for field in ("AMAP_WEB_KEY", "QWEATHER_API_KEY"):
+        if updates.get(field, "").startswith(("sk-", "tvly-", "pk-lf-")):
+            raise SystemExit("检测到其他平台的密钥格式，请核对输入顺序。")
+    if "QWEATHER_HOST" in updates and not re.fullmatch(
+        r"(?:[a-z0-9-]+\.)+qweatherapi\.com", updates["QWEATHER_HOST"]
+    ):
+        raise SystemExit("请填写和风控制台分配的 *.qweatherapi.com 域名。")
+
+
+def probe(updates):
+    docker = ["sudo", "docker"]
+    image = subprocess.check_output(
+        docker
+        + ["inspect", "--type", "container", "--format", "{{.Image}}", "travel-agent-api-1"],
+        text=True,
+    ).strip()
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise SystemExit("未找到部署镜像。")
+    cmd = docker + [
+        "run",
+        "--rm",
+        "-i",
+        "--pull=never",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=64m",
+        "--mount",
+        f"type=bind,src={Path.cwd()}/backend/src/travel,dst=/candidate/travel,readonly",
+        "-e",
+        "PYTHONPATH=/candidate",
+        image,
+        "python",
+        "-m",
+        "travel.probe",
+        "--stdin",
+    ]
+    subprocess.run(cmd, input=json.dumps(updates).encode(), check=True, timeout=90)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--save", action="store_true", help="通过后保存到 .env.cloud，不重启服务"
+    )
+    for name in ("siliconflow", "amap", "qweather", "tavily"):
+        parser.add_argument("--" + name, action="store_true")
+    parser.add_argument(
+        "--profile",
+        choices=("bge", "qwen3"),
+        help="硅基流动模型组合，默认 bge，qwen3 可能额外计费",
+    )
+    args = parser.parse_args()
+    if args.profile and not args.siliconflow:
+        parser.error("--profile requires --siliconflow")
+    os.chdir(Path(__file__).resolve().parents[1])
+    if not sys.stdin.isatty() or ENV.is_symlink() or not ENV.is_file():
+        raise SystemExit("请在已有 .env.cloud 的部署目录中使用交互终端。")
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    original = ENV.read_text(encoding="utf8")
+    default = not any([args.siliconflow, args.amap, args.qweather, args.tavily])
+    updates = {}
+    print("使用合成样例发起真实 API 请求，可能计费。未通过则不写入。")
+    if default or args.siliconflow:
+        updates["TRAVEL_RAG_PROFILE"] = args.profile or "bge"
+        updates["SILICONFLOW_API_KEY"] = prompt("硅基流动中国站 API Key", "sk-")
+    if default or args.amap:
+        updates["AMAP_WEB_KEY"] = prompt("高德 Web 服务 Key", "")
+    if args.qweather:
+        updates["QWEATHER_HOST"] = input("和风天气 API Host（只填域名） ").strip().lower()
+        updates["QWEATHER_API_KEY"] = prompt("和风天气 API Key", "")
+    if args.tavily:
+        updates["TAVILY_API_KEY"] = prompt("Tavily API Key", "tvly-")
+    check_values(original, updates)
+    probe(updates)
+    if args.save:
+        save(original, updates)
+        print("验证通过，已保存配置。常驻服务未重启。")
+    else:
+        print("验证通过，未保存配置。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        OSError,
+        EOFError,
+        KeyboardInterrupt,
+        getpass.GetPassWarning,
+        subprocess.SubprocessError,
+    ):
+        raise SystemExit("操作未完成，请检查终端、文件权限及 Docker 状态。") from None

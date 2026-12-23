@@ -1,0 +1,62 @@
+# 外部服务的配置与选型
+
+保留当前单机服务、PostgreSQL、Redis 和任务库设置。千问处理规则无法覆盖的需求，Jev 仍走独立的影子实验。排程、费用核算、权限、幂等和政策证据校验由应用执行。
+
+## 先验证密钥
+
+以下命令适用于当前单机部署，要求已有 .env.cloud 和 travel-agent-api-1。脚本借用现有镜像，以只读方式挂载候选代码，启动一次性容器。凭据从终端隐藏输入，经标准输入送到容器。不要把密钥粘贴到命令行、聊天或 Git。可单独启用任意服务。
+
+```bash
+python3 scripts/configure_external.py --siliconflow --amap --qweather --tavily --save
+```
+
+默认不带服务参数时只检查硅基流动和高德。省略 --save 仅验证。每次都会真实请求所选平台，可能收费。四项全选时一轮正常预检发出 8 次请求，用公开样例检查向量、重排、地点、驾车、和风城市定位、实时天气、逐日预报及网页搜索。遇到首个失败即停止，所有新值通过后才原子替换 .env.cloud，保留其他配置。没有可用的某一项时单独执行其他项即可。
+
+| 参数 | 需要填写 | 发送的内容及适用范围 |
+| --- | --- | --- |
+| --siliconflow | [中国站密钥](https://cloud.siliconflow.cn/account/ak) | 仅向 api.siliconflow.cn 提交政策问题和权限过滤后的候选条款。重排至多 6 条。切换前确认问题原文和条款允许发送给该平台 |
+| --amap | [高德 Web 服务 Key](https://console.amap.com/dev/key/app) | 城市、地点关键词、驾车起终点坐标。需要 POI 搜索和驾车路径规划权限 |
+| --qweather | [和风天气](https://console.qweather.com/) 分配的 API Host 和 API Key | 域名以 .qweatherapi.com 结尾，省略协议及路径。先查城市，再按坐标并发查询实况及五日预报 |
+| --tavily | [Tavily Key](https://app.tavily.com/) | 仅显式调用 web_search 时提交查询词，返回至多三条 HTTPS 结果。网页内容视为外部资料，不能覆盖企业政策 |
+
+## 启用和回退
+
+保存配置后常驻服务保持原样。先备份 .env.cloud 和业务数据，再在维护窗口更新。此操作会重建并启动服务，不会主动迁移 SQLite。
+
+```bash
+sudo bash scripts/deploy.sh up
+sudo bash scripts/deploy.sh status
+```
+
+设置 SILICONFLOW_API_KEY 后跳过 ONNX 下载和加载。没有密钥时，Compose 保持原来的本机模型模式。模型调用异常时只在相同的授权集合内降级到 BM25，返回 degraded=true，当次补查沿用关键词检索。既有已提交的计划按原请求键重放，测试新配置应使用新请求。清空相应的配置并重新部署即可关闭该服务。和风的 Host 和密钥必须同时移除，移除后回到原有 Open-Meteo 配置。
+
+配置较小的服务器时，静态文档向量按内容摘要在单进程内缓存，最多 2048 条，用户问题不缓存。一次向量请求包含问题和未命中缓存的条款，合计超过 32 条时降级到 BM25。该实现面向当前小型示例库，扩展到大语料需先离线建索引和配置权限过滤。追踪记录模型、请求条数及 HTTP 状态码，避免记录问题原文或密钥。
+
+## 验证业务行为
+
+用已授权身份在接口页直接调用 POST /api/v1/skills/{name}。多用户模式需要在账号 skills 中为新增技能单独授权。未配置的技能不会出现在目录。
+
+| 技能 | 示例请求体 | 检查项 |
+| --- | --- | --- |
+| policy_query | `{"city":"杭州","as_of":"2026-12-21","question":"住宿上限是多少"}` | mode 包含 rrf 和 reranker，degraded 为 false，示例普通员工上限 400 元，引用适用版本 |
+| place_search | `{"city":"杭州","keyword":"杭州东站"}` | 返回候选名称、地址和 id |
+| driving_route | `{"city":"杭州","origin":"杭州东站","destination":"灵隐寺"}` | 名称不唯一或无精确匹配时返回 WAITING_INPUT，补充候选 origin_id、destination_id 后重发。单向耗时按秒向上取整为分钟 |
+| weather_query | `{"city":"杭州","region":"浙江"}` | 查看 source 和五个当地日期 |
+| web_search | `{"query":"杭州西湖景区官网 开放时间"}` | 只返回公开来源和摘录，需自行核对时效和真实性 |
+
+地图可通过 AgentScope 的 /api/v1/ask 单次选择，地点编号消歧走直接接口。驾车结果中的 transfer 可以加入 itinerary.transfers，核对地点名与活动地点一致。多意图 DAG 不会自动把整份行程发给地图，也不会默认推断返程时间。网页搜索只在直接接口开放，不把网页指令传给规划器。
+
+## 比较模型
+
+在部署后用同一批 30 个合成政策问题比较本地 BM25、托管 BGE 和 Qwen3 8B。下列命令不读取业务数据，但会调用两组外部模型并可能计费。仅跑 BGE 可将 compare 改为 bge。脚本复用实际政策查询的第一次排名，不为统计召回率再发一次相同请求。
+
+```bash
+sudo docker exec -i travel-agent-api-1 python - --siliconflow compare < evals/policy_cases.py
+```
+
+- 默认组合为 BAAI/bge-m3 和 BAAI/bge-reranker-v2-m3。候选组合为 Qwen/Qwen3-Embedding-8B 和 Qwen/Qwen3-Reranker-8B。每组使用独立的向量缓存。
+- 先看 22 个可答问题的 exact_evidence_sets 和 8 个负例的 correct_refusals，再看 first_hit、raw_found_at_4 / gold_clauses、degradations、policy_ms.p95 和 requests。policy_ms 包含整次政策处理和补查，不包含 HTTP 服务入口及上游意图提取。平台实际计费以用量账单为准。
+- 任一组发生降级或答案不符，脚本输出报告并返回非零状态。不要把降级后的正确回答计作远程模型成功。30 条只用于开发对照，不能据此推断生产通过率。质量接近时优先选延迟低、费用低的组合。
+- 只有对照结果支持才切换。执行 `python3 scripts/configure_external.py --siliconflow --profile qwen3 --save`，通过后重新部署。切回默认组合用 --profile bge。
+
+接口文档包括[向量](https://docs.siliconflow.cn/docs/api/embeddings-post)、[重排](https://docs.siliconflow.cn/docs/api/rerank-post)、[地点搜索](https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch)、[路径规划](https://lbs.amap.com/api/webservice/guide/api/newroute)、[天气](https://dev.qweather.com/docs/api/weather/)和[网页搜索](https://docs.tavily.com/documentation/api-reference/endpoint/search)。

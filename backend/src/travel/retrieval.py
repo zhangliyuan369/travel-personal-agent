@@ -145,7 +145,8 @@ def search(
                 raise ValueError("重排输出无效")
             order = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
             return Ranking(
-                [eligible[shortlist[i]] for i in order[:limit]], "bge_m3+bm25+rrf+reranker"
+                [eligible[shortlist[i]] for i in order[:limit]],
+                getattr(models, "mode", "bge_m3+bm25+rrf+reranker"),
             )
         except Exception:  # noqa: BLE001 - isolate model backend errors at this boundary
             # Never expand the access scope on model failure.

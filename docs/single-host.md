@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 
 [部署脚本](../scripts/deploy.sh)在首次启动时生成权限为 600 的 .env.cloud，分别为接口、PostgreSQL、Redis 生成随机凭据。再次执行会复用原文件。已有数据卷却丢失配置时应先恢复原文件。不要在聊天、流水线或公开日志中输出该文件或展开后的 Compose 配置。
 
-[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。应用先检查并补齐约 1.17 GB 的模型文件，再启动一个 Uvicorn 进程。脚本等待健康检查，单用户模式验证偏好接口，多用户模式验证旧令牌被拒绝，最长等待 20 分钟。启用下载的模型后，首次启动速度取决于网络。若超时，查看状态和日志后再决定是否重启。
+[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。默认本地推理模式先检查并补齐约 1.17 GB 的模型文件，再启动一个 Uvicorn 进程。脚本等待健康检查，单用户模式验证偏好接口，多用户模式验证旧令牌被拒绝，最长等待 20 分钟。启用下载的模型后，首次启动速度取决于网络。若超时，查看状态和日志后再决定是否重启。
 
 ```bash
 docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail=60 api
@@ -35,6 +35,8 @@ docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail
 在主机上访问 127.0.0.1:8000。需要从其他设备连接时，优先使用私有隧道。不要向公网开放 8000、5432、6379。正式对外服务前需要 TLS、独立用户鉴权和授权隔离。
 
 ## 可选服务
+
+[外部 API 配置与模型对照](external-services.md)介绍如何在小内存主机启用云端向量检索、重排、地点及路线查询、天气预报与公开搜索。配置硅基流动后服务启动时跳过本地权重下载。
 
 已启动单机服务且有 sudo 权限时，可运行 `python3 scripts/configure_cloud.py <Langfuse项目ID>`（将尖括号及其中的文字替换为实际 ID）。按提示分别输入千问、Langfuse 和 JevModel 密钥。脚本使用百炼北京地域的 qwen3.7-flash 和 Langfuse 美国区，保留其他配置，只更新 API 容器并查询本机健康状态。健康状态仅反映功能开关，外部服务需要另行验证。JevModel 密钥保存在 .env.cloud 中，仅供显式启动的 `bash scripts/jev_cloud.sh --live` 评测使用，环境变量优先。
 

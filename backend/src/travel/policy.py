@@ -12,7 +12,7 @@ from pydantic import Field
 
 from .budget import Amount, Hotel, Label, StrictModel
 from .registry import SkillFailure
-from .retrieval import Clause, Models, Scope, Topic, load_clauses, search
+from .retrieval import Clause, Models, Ranking, Scope, Topic, load_clauses, search
 from .telemetry import Telemetry, metadata
 
 DEMO_SCOPE = Scope(tenant="demo", grade="staff", documents={"travel"})
@@ -128,7 +128,9 @@ class PolicyService:
             )
             return result
 
-    def answer(self, q: PolicyQuery, owner: str) -> PolicyResult:
+    def answer(
+        self, q: PolicyQuery, owner: str, *, rankings: list[Ranking] | None = None
+    ) -> PolicyResult:
         scope = self.scope(owner)
         if not scope:
             raise SkillFailure(403, "forbidden", "没有可读取的政策范围")
@@ -174,7 +176,9 @@ class PolicyService:
                     )
 
         def retrieve(query):
-            ranking = search(query, candidates, self.models)
+            ranking = search(query, candidates, None if result.degraded else self.models)
+            if rankings is not None:
+                rankings.append(ranking)
             result.searches += 1
             result.mode = ranking.mode
             result.degraded |= ranking.degraded

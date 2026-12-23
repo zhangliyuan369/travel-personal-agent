@@ -25,6 +25,7 @@ init_config() {
     if [[ "$action" != migration-check ]]; then chmod 600 "$file"; fi
 }
 # Avoid ambient developer settings overriding this deployment's database or token.
+unset TRAVEL_RAG_PROFILE SILICONFLOW_API_KEY AMAP_WEB_KEY QWEATHER_HOST QWEATHER_API_KEY TAVILY_API_KEY
 unset TRAVEL_AUTH_MODE TRAVEL_ACCOUNTS TRAVEL_JOURNAL_BACKEND
 unset TRAVEL_TOKEN TRAVEL_PG_PASSWORD TRAVEL_CACHE_PASSWORD TRAVEL_MODEL TRAVEL_MODEL_URL \
       TRAVEL_MODEL_KEY TRAVEL_TRACING LANGFUSE_PROJECT_ID LANGFUSE_BASE_URL LANGFUSE_SECRET_KEY
@@ -62,6 +63,7 @@ case "$action" in
             --volume "$PWD/backend/src/travel:/candidate/travel:ro" \
             -e PYTHONPATH=/candidate -e TRAVEL_MODEL_KEY= -e LANGFUSE_SECRET_KEY= \
             -e TRAVEL_TOKEN= -e TRAVEL_ACCOUNTS= -e TRAVEL_REDIS_URL= \
+            -e SILICONFLOW_API_KEY= -e AMAP_WEB_KEY= -e TAVILY_API_KEY= -e QWEATHER_API_KEY= \
             api python -m travel.migrate
         ;;
     up)

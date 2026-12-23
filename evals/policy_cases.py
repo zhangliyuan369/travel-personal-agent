@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 from travel.policy import DEMO_SCOPE, PolicyQuery, PolicyService
-from travel.retrieval import search
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ def evaluate(models=None):
         degraded
     ) = 0
     mismatches = []
+    elapsed = []
     for index, case in enumerate(CASES):
         scope = DEMO_SCOPE.model_copy(update={"grade": case.grade})
         scopes["me"] = scope
@@ -76,15 +79,15 @@ def evaluate(models=None):
             hotels=[{"name": "示例酒店", "nightly": case.price}] if case.price else [],
         )
         expected = set(case.expected.split())
+        rankings = []
+        start = perf_counter()
+        result = policies.answer(query, "me", rankings=rankings)
+        elapsed.append((perf_counter() - start) * 1000)
         if expected:
-            eligible = [c for c in policies.clauses if c.visible(scope, case.city, query.as_of)]
-            ranking = search(query.question, eligible, models)
-            degraded += int(ranking.degraded)
-            raw = [key(c) for c in ranking.hits]
+            raw = [key(c) for c in rankings[0].hits] if rankings else []
             first_hits += int(bool(raw) and raw[0] in expected)
             raw_hits += len(expected.intersection(raw))
             gold += len(expected)
-        result = policies.answer(query, "me")
         degraded += int(result.degraded)
         actual = {c.section + ":" + c.version for c in result.citations}
         returned += len(actual)
@@ -98,7 +101,12 @@ def evaluate(models=None):
             refused += int(ok)
         if not ok:
             mismatches.append(index)
+    elapsed.sort()
     return {
+        "policy_ms": {
+            f"p{q}": round(elapsed[math.ceil(len(elapsed) * q / 100) - 1], 3) for q in (50, 95)
+        },
+        "requests": dict(getattr(models, "calls", {})),
         "cases": len(CASES),
         "answerable": len(CASES) - negative,
         "gold_clauses": gold,
@@ -116,13 +124,35 @@ def evaluate(models=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", type=Path)
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--models", type=Path)
+    backend.add_argument(
+        "--siliconflow",
+        nargs="?",
+        const="bge",
+        choices=["bge", "qwen3", "compare"],
+        help="Send synthetic policy cases to SiliconFlow. Compare runs two profiles and may incur fees.",
+    )
     args = parser.parse_args()
     reports = {"bm25": evaluate()}
     if args.models:
         from travel.bge import BGE
 
         reports["hybrid"] = evaluate(BGE(args.models))
+    if args.siliconflow:
+        from travel.siliconflow import SiliconFlow
+        from travel.telemetry import Telemetry
+
+        for profile in (
+            ["bge", "qwen3"] if args.siliconflow == "compare" else [args.siliconflow]
+        ):
+            models = SiliconFlow(
+                os.environ["SILICONFLOW_API_KEY"], Telemetry(), profile=profile
+            )
+            try:
+                reports[profile] = evaluate(models)
+            finally:
+                models.close()
     print(json.dumps(reports, indent=2))
     raise SystemExit(
         int(any(r["mismatch_indices"] or r["degradations"] for r in reports.values()))

@@ -4,6 +4,7 @@ import asyncio
 import os
 import sqlite3
 from contextlib import asynccontextmanager
+from copy import copy
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -13,13 +14,18 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .accounts import Directory
+from .external import External
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
+from .maps import Amap, MapTransport
 from .plan_api import plan_router
 from .planning import Plan, Planner
 from .policy import PolicyService
 from .preferences import Preferences, preference_router
+from .public_search import Tavily
+from .qweather import QWeather
 from .runs import Conflict, Journal, NotFound, Receipt, RunStore, StorageUnavailable, Turn
 from .runtime import BudgetRuntime, ModelUnavailable
+from .siliconflow import SiliconFlow
 from .skill_api import skill_router
 from .skills import DEFAULT_ACCESS, build_registry
 from .telemetry import Telemetry
@@ -37,6 +43,7 @@ def create_app(
     journal_dsn: str | None = None,
     policies: PolicyService | None = None,
     grants: dict[str, frozenset[str]] | None = None,
+    external: External | None = None,
     weather_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     if isinstance(identities, Directory):
@@ -56,9 +63,29 @@ def create_app(
     store = RunStore(path, tracing, dsn=journal_dsn)
     runtime = BudgetRuntime(store, extractor, tracing)
 
-    weather_client = httpx.AsyncClient(timeout=5, transport=weather_transport)
+    keys = external or External()
+    transport = MapTransport(keys.amap, weather_transport) if keys.amap else weather_transport
+    tool_client = httpx.AsyncClient(timeout=5, transport=transport, trust_env=False)
+    weather = (
+        QWeather(tool_client, keys.host, keys.qweather)
+        if keys.qweather
+        else OpenMeteo(tool_client)
+    )
     policies = policies or PolicyService()
-    registry = build_registry(tracing, OpenMeteo(weather_client), policies)
+    cloud = None
+    if keys.siliconflow:
+        if policies.models is not None:
+            raise ValueError("Choose a single RAG backend")
+        cloud = SiliconFlow(keys.siliconflow, tracing, profile=keys.profile)
+        policies = copy(policies)
+        policies.models = cloud
+    registry = build_registry(
+        tracing,
+        weather,
+        policies,
+        maps=Amap(tool_client) if keys.amap else None,
+        web=Tavily(tool_client, keys.tavily) if keys.tavily else None,
+    )
 
     plan_store = Journal(path, "plan_turns", Plan, dsn=journal_dsn)
     profiles = preferences or Preferences(path, journal_dsn)
@@ -85,7 +112,9 @@ def create_app(
                     await extractor.close()
             finally:
                 await asyncio.to_thread(profiles.close)
-                await weather_client.aclose()
+                if cloud:
+                    await asyncio.to_thread(cloud.close)
+                await tool_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
     app = FastAPI(title="差旅助手", version="0.15.0", lifespan=lifespan)
@@ -188,7 +217,8 @@ def from_env() -> FastAPI:
         )
     path = Path(os.environ.get("TRAVEL_DB", "var/travel.sqlite3"))
     models = None
-    if model_dir := os.getenv("TRAVEL_BGE_DIR"):
+    external = External.from_env()
+    if not external.siliconflow and (model_dir := os.getenv("TRAVEL_BGE_DIR")):
         from .bge import BGE
 
         models = BGE(Path(model_dir))
@@ -197,6 +227,7 @@ def from_env() -> FastAPI:
         directory or {token: "local"},
         extractor,
         tracing_from_env(),
+        external=external,
         journal_dsn=dsn if backend == "postgres" else None,
         policies=PolicyService(models=models, scopes=directory.scopes if directory else None),
         preferences=Preferences(
