@@ -51,6 +51,9 @@ services:
       - bge:/opt/travel/models
     environment:
       TRAVEL_TOKEN: ${TRAVEL_TOKEN:?Run scripts/deploy.sh init}
+      TRAVEL_AUTH_MODE: ${TRAVEL_AUTH_MODE:-legacy}
+      TRAVEL_ACCOUNTS: ${TRAVEL_ACCOUNTS:-}
+      TRAVEL_JOURNAL_BACKEND: ${TRAVEL_JOURNAL_BACKEND:-sqlite}
       TRAVEL_DB: /var/lib/travel/travel.sqlite3
       TRAVEL_POSTGRES_DSN: postgresql://travel:${TRAVEL_PG_PASSWORD:?Missing database password}@postgres:5432/travel
       TRAVEL_REDIS_URL: redis://:${TRAVEL_CACHE_PASSWORD:?Missing cache password}@redis:6379/0

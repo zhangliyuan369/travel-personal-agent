@@ -1,8 +1,6 @@
 """Read-only personalization. No model output can select or write a memory."""
 
 import re
-import sqlite3
-from contextlib import closing
 from typing import Literal, Self
 
 from pydantic import model_validator
@@ -75,20 +73,10 @@ def split_request(
 def _recent(store, owner: str, session_id: str, allowed: frozenset[str]) -> str | None:
     # Restrict to the last ten turns in this user's session, newest first.
     # Only direct user choices are eligible. Never learn from a recommendation.
-    with closing(sqlite3.connect(store.path)) as db:
-        rows = db.execute(
-            """
-            SELECT receipt FROM plan_turns
-            WHERE owner=? AND json_extract(receipt, '$.session_id')=?
-            ORDER BY rowid DESC LIMIT 10
-        """,
-            (owner, session_id),
-        )
-        for (receipt,) in rows:
-            plan = store.schema.model_validate_json(receipt)
-            item = plan.hotel_choice
-            if item and item.selected_this_turn and set(plan.intents).issubset(allowed):
-                return item.preferred
+    for plan in store.recent(owner, session_id):
+        item = plan.hotel_choice
+        if item and item.selected_this_turn and set(plan.intents).issubset(allowed):
+            return item.preferred
     return None
 
 

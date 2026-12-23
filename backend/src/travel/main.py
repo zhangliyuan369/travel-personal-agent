@@ -12,12 +12,13 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from .accounts import Directory
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .plan_api import plan_router
 from .planning import Plan, Planner
 from .policy import PolicyService
 from .preferences import Preferences, preference_router
-from .runs import Conflict, Journal, NotFound, Receipt, RunStore, Turn
+from .runs import Conflict, Journal, NotFound, Receipt, RunStore, StorageUnavailable, Turn
 from .runtime import BudgetRuntime, ModelUnavailable
 from .skill_api import skill_router
 from .skills import DEFAULT_ACCESS, build_registry
@@ -28,29 +29,39 @@ from .weather import OpenMeteo
 
 def create_app(
     path: Path,
-    identities: dict[str, str],
+    identities: dict[str, str] | Directory,
     extractor: Extractor | None = None,
     telemetry: Telemetry | None = None,
     *,
     preferences: Preferences | None = None,
+    journal_dsn: str | None = None,
     policies: PolicyService | None = None,
     grants: dict[str, frozenset[str]] | None = None,
     weather_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
-    if not identities or any(
+    if isinstance(identities, Directory):
+        grants = identities.grants
+        if policies is None:
+            policies = PolicyService(scopes=identities.scopes)
+        elif policies.scopes != identities.scopes:
+            raise ValueError("Account and policy scopes must match")
+        lookup = identities.lookup
+    elif not identities or any(
         not key.strip() or not user.strip() for key, user in identities.items()
     ):
         raise ValueError("请设置 TRAVEL_TOKEN 和有效的服务端用户标识")
+    else:
+        lookup = identities.get
     tracing = telemetry or Telemetry()
-    store = RunStore(path, tracing)
+    store = RunStore(path, tracing, dsn=journal_dsn)
     runtime = BudgetRuntime(store, extractor, tracing)
 
     weather_client = httpx.AsyncClient(timeout=5, transport=weather_transport)
     policies = policies or PolicyService()
     registry = build_registry(tracing, OpenMeteo(weather_client), policies)
 
-    plan_store = Journal(path, "plan_turns", Plan)
-    profiles = preferences or Preferences(path)
+    plan_store = Journal(path, "plan_turns", Plan, dsn=journal_dsn)
+    profiles = preferences or Preferences(path, journal_dsn)
     planner = Planner(plan_store, registry, extractor, preferences=profiles, policies=policies)
 
     def permissions(owner: str) -> frozenset[str]:
@@ -60,9 +71,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
-            store.initialize()
-            plan_store.initialize()
+            await asyncio.to_thread(store.initialize)
+            await asyncio.to_thread(plan_store.initialize)
             await asyncio.to_thread(profiles.initialize)
+            if journal_dsn and path.is_file():
+                from .migrate import verify_source
+
+                await asyncio.to_thread(verify_source, path, journal_dsn)
             yield
         finally:
             try:
@@ -79,7 +94,7 @@ def create_app(
     def authenticate(
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> str:
-        user = identities.get(auth.credentials) if auth else None
+        user = lookup(auth.credentials) if auth else None
         if not user:
             raise HTTPException(401, "无效凭证", headers={"WWW-Authenticate": "Bearer"})
         return user
@@ -103,6 +118,8 @@ def create_app(
             raise HTTPException(403, "无预算核算权限")
         try:
             return store.latest(owner, run_id)
+        except (sqlite3.OperationalError, StorageUnavailable):
+            raise HTTPException(503, "存储暂不可用") from None
         except NotFound:
             raise HTTPException(404, "未找到任务") from None
 
@@ -139,7 +156,7 @@ def create_app(
             raise HTTPException(409, str(exc), headers=headers) from None
         except NotFound:
             raise HTTPException(404, "未找到任务", headers=headers) from None
-        except sqlite3.OperationalError:
+        except (sqlite3.OperationalError, StorageUnavailable):
             raise HTTPException(
                 503, "存储暂不可用，请使用原请求标识重试", headers=headers
             ) from None
@@ -149,8 +166,21 @@ def create_app(
 
 def from_env() -> FastAPI:
     token = os.environ.get("TRAVEL_TOKEN", "")
-    if not token.strip():
-        raise ValueError("请先设置 TRAVEL_TOKEN")
+    directory = None
+    mode = os.getenv("TRAVEL_AUTH_MODE", "legacy")
+    accounts = os.getenv("TRAVEL_ACCOUNTS", "")
+    if mode == "accounts":
+        directory = Directory.load(accounts)
+        if token and directory.lookup(token):
+            raise ValueError("Do not reuse the legacy token")
+    elif mode != "legacy" or accounts:
+        raise ValueError("Check TRAVEL_AUTH_MODE and TRAVEL_ACCOUNTS")
+    elif not token.strip():
+        raise ValueError("请先设置 TRAVEL_TOKEN 或启用多用户配置")
+    backend = os.getenv("TRAVEL_JOURNAL_BACKEND", "sqlite")
+    dsn = os.getenv("TRAVEL_POSTGRES_DSN")
+    if backend not in {"sqlite", "postgres"} or (backend == "postgres" and not dsn):
+        raise ValueError("Invalid journal backend or missing TRAVEL_POSTGRES_DSN")
     extractor = None
     if model := os.environ.get("TRAVEL_MODEL"):
         extractor = AgentScopeExtractor(
@@ -164,10 +194,11 @@ def from_env() -> FastAPI:
         models = BGE(Path(model_dir))
     return create_app(
         path,
-        {token: "local"},
+        directory or {token: "local"},
         extractor,
         tracing_from_env(),
-        policies=PolicyService(models=models),
+        journal_dsn=dsn if backend == "postgres" else None,
+        policies=PolicyService(models=models, scopes=directory.scopes if directory else None),
         preferences=Preferences(
             path, os.getenv("TRAVEL_POSTGRES_DSN"), os.getenv("TRAVEL_REDIS_URL")
         ),

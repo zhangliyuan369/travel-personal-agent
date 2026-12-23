@@ -175,12 +175,13 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 
 | 变量 | 行为 |
 | --- | --- |
-| TRAVEL_POSTGRES_DSN | 指向独立 PostgreSQL 数据库，启动时建 travel_preferences 表。仅替换长期偏好存储，计划和短期历史仍使用 TRAVEL_DB。切换后端不会迁移旧数据 |
+| TRAVEL_POSTGRES_DSN | 指向独立 PostgreSQL 数据库，启动时建 travel_preferences 表。默认只替换长期偏好存储。切换后端不会自动迁移旧数据 |
+| TRAVEL_JOURNAL_BACKEND | 默认 sqlite。设为 postgres 后，预算回执、计划版本、幂等记录和最近 10 轮历史与长期偏好共用 PostgreSQL，需配置 DSN |
 | TRAVEL_REDIS_URL | 启用 Redis 偏好缓存，TTL 300 秒。未配置时直接读取数据库，Redis 断开或缓存格式损坏时回源 |
 
 每次更新在数据库事务中校验版本并生成随机缓存标识，提交后删除旧缓存。读取时先查数据库的当前标识，再读 Redis，即使旧请求晚到并回填旧键，后续读取也不会使用旧键。此策略每次仍有一次数据库查询，单字段偏好可保持缓存关闭。已配置的数据库启动失败会阻止启动。运行中无法读取偏好时，计划仍可返回费用核算结果并提示偏好不可用。
 
-默认启动工厂仅供单用户本地运行。多用户接入应使用 create_app 提供的令牌与独立用户标识映射，不能让不同用户共用 local 身份。追踪中的 plan.memory 仅记录来源、是否命中与是否不可用，不上传酒店名。
+默认使用单用户 local。私有试点可通过 TRAVEL_AUTH_MODE=accounts 和 TRAVEL_ACCOUNTS 配置用户、租户、技能和政策范围。参见[只读检查、迁移和用户隔离](docs/single-host.md#迁移任务记录)。追踪中的 plan.memory 仅记录来源、是否命中与是否不可用，不上传酒店名。
 
 用 `python -m pytest -q tests/test_memory.py` 检查隔离、选择优先级、运行结果和真实写入状态。另可用独立的测试库设置 TRAVEL_TEST_POSTGRES_DSN 和 TRAVEL_TEST_REDIS_URL 后运行 `python -m pytest -q tests/test_preference_services.py`。集成测试会建表并写入随机测试用户，未提供测试服务时自动跳过。
 
@@ -237,7 +238,7 @@ PowerShell 设置 `$env:TRAVEL_BGE_DIR = (Resolve-Path models).Path`，macOS / L
 - `GET /api/v1/plans/{run_id}` 获取最新版本。同键同内容重发返回原回执，旧版本修改或同键不同内容返回 409。预算聊天与多意图请求的键空间相互独立。
 - updates 可包含 intents、origin、city、region、departure、days、hotel_names、budget、itinerary、policy_question。新意图追加到原任务，空值不清除历史字段。支持 weather_query、trip_compare、budget_estimate、itinerary_plan、policy_query。变更酒店名单请在 updates 中提供完整 hotel_names。
 - 日期支持今天、明天、后天、下周一至下周日以及 YYYY-MM-DD，按北京时间在该轮解析后固定。天气以目的地当地日历日匹配。指定日期未指定天数时只取当天，未指定日期时展示当前情况和五日预报。地点、出发日期和天数均未变化时，天气结果可在同一北京时间自然日内复用 30 分钟。
-- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在 SQLite 写事务中等待外部服务。尚未接入自动订票、实时酒店询价或地图服务。
+- 先用规则解析明确的中文短句，无法匹配时可选用 AgentScope 结构化解析，这会将本轮消息发送到所配置的模型服务。也可直接提交结构化 updates。不在数据库写事务中等待模型和天气服务。尚未接入自动订票、实时酒店询价或地图服务。
 
 ## 任务依赖、失败与重算
 

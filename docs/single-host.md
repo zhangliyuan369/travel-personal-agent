@@ -1,6 +1,6 @@
 # 差旅 Agent 单机云部署
 
-适用于个人开发、回归和私有演示。建议从 x86-64 Linux、4 核、8 GB 内存、至少 40 GB 可用磁盘起步。需要 Bash、curl、Git、Docker Engine 和支持 `up --wait` 的 Docker Compose 插件。可用云厂商的浏览器终端完成操作。无需 GPU。当前单个服务令牌映射到同一个用户，暂不适合面向多个用户开放。
+适用于个人开发、回归和私有演示。建议从 x86-64 Linux、4 核、8 GB 内存、至少 40 GB 可用磁盘起步。需要 Bash、curl、Git、Docker Engine 和支持 `up --wait` 的 Docker Compose 插件。可用云厂商的浏览器终端完成操作。无需 GPU。默认所有请求使用同一个服务身份。小范围试点可单独开启[多用户模式](#多用户试点)。
 
 ## 先检查目标机器
 
@@ -26,7 +26,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 
 [部署脚本](../scripts/deploy.sh)在首次启动时生成权限为 600 的 .env.cloud，分别为接口、PostgreSQL、Redis 生成随机凭据。再次执行会复用原文件。已有数据卷却丢失配置时应先恢复原文件。不要在聊天、流水线或公开日志中输出该文件或展开后的 Compose 配置。
 
-[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。应用先检查并补齐约 1.17 GB 的模型文件，再启动一个 Uvicorn 进程。脚本等待健康检查并验证受保护的偏好接口，最长等待 20 分钟。启用下载的模型后，首次启动速度取决于网络。若超时，查看状态和日志后再决定是否重启。
+[Compose 配置](../compose.yaml)仅把 API 绑定到主机回环地址。数据库和缓存只连接内部网络。应用先检查并补齐约 1.17 GB 的模型文件，再启动一个 Uvicorn 进程。脚本等待健康检查，单用户模式验证偏好接口，多用户模式验证旧令牌被拒绝，最长等待 20 分钟。启用下载的模型后，首次启动速度取决于网络。若超时，查看状态和日志后再决定是否重启。
 
 ```bash
 docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail=60 api
@@ -54,7 +54,7 @@ python3 scripts/configure_cloud.py --qwen-only
 
 ## 核验千问和 Langfuse
 
-在部署目录执行以下命令。它借用已运行的 API 容器读取配置，提交一条虚构预算，最多调用一次模型，成功后本机 SQLite 将保留一条测试回执。脚本校验亚朵两晚住宿 960 元、总支出 2460 元、结余 540 元，并按本次 Trace ID 从 Langfuse 查询模型节点。查询最多进行五次，不触发 Jev 评测。
+以下核验适用于默认单用户模式。它借用已运行的 API 容器读取配置，提交一条虚构预算，最多调用一次模型，成功后当前任务库将保留一条测试回执。脚本校验亚朵两晚住宿 960 元、总支出 2460 元、结余 540 元，并按本次 Trace ID 从 Langfuse 查询模型节点。查询最多进行五次，不触发 Jev 评测。
 
 ```bash
 sudo docker exec -i travel-agent-api-1 python - < scripts/verify_cloud.py
@@ -81,11 +81,65 @@ sudo docker exec -i travel-agent-api-1 python - --diagnose < scripts/verify_clou
 | 数据 | 位置 | 恢复方式 |
 | --- | --- | --- |
 | 长期酒店偏好 | PostgreSQL 的 pgdata 卷 | 定期导出数据库并验证恢复 |
-| 计划、短期历史、幂等回执 | journal 卷中的 SQLite | 停止写入后备份整个卷，或使用 SQLite 在线备份 |
+| 计划、短期历史、幂等回执 | 默认在 journal 卷，可迁入 pgdata | 切换前保留 SQLite 快照，切换后纳入 PostgreSQL 备份 |
 | BGE 权重、分词器 | bge 卷 | 可重新下载，按固定摘要校验 |
 | 偏好缓存 | Redis 内存 | 丢失后从 PostgreSQL 回填 |
 
 停止服务并保留卷用 `bash scripts/deploy.sh stop`。更新前备份数据库、回执和配置，核对当前分支后执行 `git pull --ff-only`，再执行 `bash scripts/deploy.sh up`。删除主机时本机卷也可能丢失，需保留异机备份。未迁移 SQLite 前不要启动多个 API 副本。
+
+## 迁移任务记录
+
+原有安装保持 SQLite 任务库和 PostgreSQL 偏好库。只读预检使用已有镜像、只读挂载的候选代码和现有卷，另起一次性容器。保留 PostgreSQL 和当前 API 运行即可。预检不调用模型，不重建或重启常驻服务。
+
+```bash
+sudo bash scripts/deploy.sh migration-check
+```
+
+核对 `mode=check` 和 `verified` 中的源记录数。每个版本计一条，`turns` 为预算回执，`plan_turns` 为计划回执。已在 PostgreSQL 保存偏好的部署，SQLite 源的 `travel_preferences` 通常为 0。若预期有记录却显示 0，先核对卷和项目名。预检执行时服务仍可写入，正式导入必须在停写后再次核对。
+
+### 维护窗口内切换
+
+1. 备份 .env.cloud。先构建新镜像，再停止所有写入任务和 API，保持数据库运行。备份整个 journal 卷和 PostgreSQL 数据库，验证备份可恢复。
+
+```bash
+sudo docker compose -p travel-agent --env-file .env.cloud -f compose.yaml build api
+sudo docker compose -p travel-agent --env-file .env.cloud -f compose.yaml stop api
+```
+
+2. 完成备份后，重新预检，计数符合预期才单独执行导入。导入校验任务编号、版本连续性、会话和同用户已有记录。相同源可重复导入，历史冲突会中止。数据和迁移摘要一起提交，建表步骤独立，失败后可能留下空表。
+
+```bash
+sudo bash scripts/deploy.sh migration-check
+```
+
+```bash
+sudo docker compose -p travel-agent --env-file .env.cloud -f compose.yaml run --rm --no-deps -T api python -m travel.migrate --apply
+```
+
+3. 核对 `mode=apply` 的计数，再在 .env.cloud 中单独设置 `TRAVEL_JOURNAL_BACKEND=postgres`，运行 `sudo bash scripts/deploy.sh up`。先保留原鉴权方式，用原令牌读取旧计划，重放原请求并核对版本和偏好。SQLite 文件中有记录但没有匹配的迁移摘要时，服务拒绝启动。保留原卷，切勿用旧版服务继续写入。
+
+4. 尚未开放写入时可恢复旧配置及配套备份。新库收到写入后，直接切回 SQLite 会看不到新记录，必须先停写并核对增量。当前没有反向同步。新建的空部署可直接启用 PostgreSQL。
+
+两实例同时提交时，模型调用在事务外进行。每个用户在同一接口的提交阶段串行检查幂等键和预期版本。相同请求返回同一回执，同键异内容或旧版本修改返回 409。这个机制保护已提交的状态，跨实例仍可能重复调用外部模型。当前没有节点级断点续跑或自动故障切换。
+
+## 多用户试点
+
+建议在迁移验收后独立切换。用密码管理器为每人生成独立的高熵随机令牌，例如由 32 个随机字节生成的十六进制串。保管原文，只把令牌字符串的 SHA-256 小写十六进制摘要放入列表。可以在可信终端运行下面一行，按隐藏提示输入令牌，命令只输出摘要。
+
+```bash
+python3 -c 'import getpass,hashlib; print(hashlib.sha256(getpass.getpass("Token ").encode()).hexdigest())'
+```
+
+在 .env.cloud 中添加以下两行，将占位符换成两个不同的摘要。保留 Compose 要求的 TRAVEL_TOKEN，多用户模式下旧令牌无法访问 API，也不能复用为试点令牌。
+
+```dotenv
+TRAVEL_AUTH_MODE=accounts
+TRAVEL_ACCOUNTS='[{"tenant":"demo","user":"alice","token_sha256":"ALICE_DIGEST","skills":["budget_estimate","trip_compare","policy_query"],"documents":["travel"]},{"tenant":"demo","user":"bob","token_sha256":"BOB_DIGEST","skills":["weather_query"]}]'
+```
+
+执行 `sudo bash scripts/deploy.sh up` 重新加载。服务端用租户和用户组成身份，原有 local 历史保留在原身份下。不得将同一身份重新分配给别人。成员或权限变更需更新配置并重建 API 容器。静态令牌适合私有试点，尚未接入企业身份平台。自带示例政策的租户为 demo，默认职级为 staff，授权查询需明确列出 documents。
+
+分别验证旧令牌返回 401，Alice 可读偏好，Bob 读偏好返回 403。再用两个有预算权限的账号创建同名会话，确认读取对方计划返回 404。默认的 verify_cloud.py 和 --qwen-only 完整核验使用旧令牌，需在切换前完成。
 
 ## 验证范围
 

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 
 from .extraction import UnsupportedInput
 from .planning import Forbidden, Plan, Planner, PlanTurn
-from .runs import Conflict, NotFound
+from .runs import Conflict, NotFound, StorageUnavailable
 from .runtime import ModelUnavailable
 
 
@@ -22,7 +22,7 @@ def plan_router(planner: Planner, authenticate, policy) -> APIRouter:
             return planner.latest(owner, run_id, policy(owner))
         except (Forbidden, NotFound):
             raise HTTPException(404, "未找到任务") from None
-        except sqlite3.OperationalError:
+        except (sqlite3.OperationalError, StorageUnavailable):
             raise HTTPException(503, "存储暂不可用") from None
 
     @router.post("")
@@ -57,7 +57,7 @@ def plan_router(planner: Planner, authenticate, policy) -> APIRouter:
             raise HTTPException(504, "意图解析超时", headers=headers) from None
         except ModelUnavailable:
             raise HTTPException(502, "意图解析暂不可用", headers=headers) from None
-        except sqlite3.OperationalError:
+        except (sqlite3.OperationalError, StorageUnavailable):
             raise HTTPException(
                 503, "存储暂不可用，请用原请求键重试", headers=headers
             ) from None

@@ -7,7 +7,7 @@ from opentelemetry.trace import Span
 
 from .budget import Change
 from .extraction import Extractor, UnsupportedInput, parse_explicit
-from .runs import Conflict, NotFound, Receipt, RunStore, Turn
+from .runs import Conflict, NotFound, Receipt, RunStore, StorageUnavailable, Turn
 from .telemetry import Telemetry, metadata
 
 
@@ -46,6 +46,7 @@ class BudgetRuntime:
             TimeoutError,
             ModelUnavailable,
             sqlite3.OperationalError,
+            StorageUnavailable,
             asyncio.CancelledError,
         ) as exc:
             metadata(root, outcome=type(exc).__name__)

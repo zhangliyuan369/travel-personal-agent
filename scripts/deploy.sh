@@ -22,9 +22,10 @@ init_config() {
         echo "Created $file with private credentials. Keep a secure backup."
     fi
     [[ -f "$file" && ! -L "$file" ]] || { echo "Invalid $file" >&2; exit 1; }
-    chmod 600 "$file"
+    if [[ "$action" != migration-check ]]; then chmod 600 "$file"; fi
 }
 # Avoid ambient developer settings overriding this deployment's database or token.
+unset TRAVEL_AUTH_MODE TRAVEL_ACCOUNTS TRAVEL_JOURNAL_BACKEND
 unset TRAVEL_TOKEN TRAVEL_PG_PASSWORD TRAVEL_CACHE_PASSWORD TRAVEL_MODEL TRAVEL_MODEL_URL \
       TRAVEL_MODEL_KEY TRAVEL_TRACING LANGFUSE_PROJECT_ID LANGFUSE_BASE_URL LANGFUSE_SECRET_KEY
 compose() { docker compose --project-name travel-agent --env-file "$file" -f compose.yaml "$@"; }
@@ -40,8 +41,8 @@ action=${1:-up}
 case "$action" in
     network) probe_jev; exit ;;
     init) init_config; exit ;;
-    up|check|status|stop) ;;
-    *) echo "Usage: bash scripts/deploy.sh [network|init|up|check|status|stop]" >&2; exit 2 ;;
+    up|check|migration-check|status|stop) ;;
+    *) echo "Usage: bash scripts/deploy.sh [network|init|up|check|migration-check|status|stop]" >&2; exit 2 ;;
 esac
 if [[ ! -f "$file" ]]; then
     if [[ "$action" != up ]]; then echo "Missing $file. Use init for a new deployment." >&2; exit 1; fi
@@ -55,13 +56,29 @@ init_config
 compose config --quiet
 case "$action" in
     check) echo "Compose configuration valid." ;;
+    migration-check)
+        [[ -f backend/src/travel/migrate.py ]] || exit 2
+        compose run --rm --no-deps --pull never -T \
+            --volume "$PWD/backend/src/travel:/candidate/travel:ro" \
+            -e PYTHONPATH=/candidate -e TRAVEL_MODEL_KEY= -e LANGFUSE_SECRET_KEY= \
+            -e TRAVEL_TOKEN= -e TRAVEL_ACCOUNTS= -e TRAVEL_REDIS_URL= \
+            api python -m travel.migrate
+        ;;
     up)
         probe_jev || echo "JevModel connectivity not confirmed. Optional shadow benchmark stays off." >&2
         compose up --detach --build --wait --wait-timeout 1200
         compose exec -T api python - <<'PY'
-import json, os, urllib.request
+import json, os, urllib.request, urllib.error
 req = urllib.request.Request("http://127.0.0.1:8000/api/v1/preferences",
     headers={"Authorization": "Bearer " + os.environ["TRAVEL_TOKEN"]})
+if os.environ.get("TRAVEL_AUTH_MODE") == "accounts":
+    try:
+        urllib.request.urlopen(req, timeout=10).close()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            print("API ready on 127.0.0.1:8000, legacy token rejected. Verify each account separately.")
+            raise SystemExit(0)
+    raise SystemExit("Legacy credential isolation check failed")
 with urllib.request.urlopen(req, timeout=10) as result:
     if "version" not in json.load(result):
         raise SystemExit("Authenticated preference check failed")
