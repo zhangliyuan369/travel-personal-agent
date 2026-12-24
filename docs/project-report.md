@@ -1,6 +1,6 @@
 # Travel Personal Agent 项目报告
 
-> 当前版本：0.16.x · 生产模型：`qwen3.7-flash` · RAG：`BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`
+> 当前版本：0.17.x · 生产模型：`qwen3.7-flash` · RAG：`BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`
 
 ## 1. 项目定位
 
@@ -18,6 +18,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 - Journal 保存用户可见的版本化回执，并实现幂等键、乐观版本和历史回放。
 - Trip Workspace 保存一次差旅的上下文、生命周期状态和追加事件，`trip_id` 会绑定后续计划并继承城市、日期、预算与排程信息。
 - 工作区状态使用受控状态迁移和 `expected_version` 乐观锁，事件按序号追加并按 owner 隔离。
+- Travel Memory Store 只接受显式同意的记忆写入，支持来源、作用域、有效期、版本和撤销事件。计划记录本轮读取的记忆快照，模型输出没有直接写权限。
 - Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint、单调事件序列和跨进程 Worker 接管。
 - 异步请求的重放载荷使用 Fernet 加密持久化，Worker 心跳续租，进程崩溃后由其他实例从 `READY` 或 `RETRY` 继续执行。
 - 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
@@ -29,6 +30,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 | --- | --- | --- |
 | 计划回执和幂等记录 | SQLite 或 PostgreSQL Journal | 用户可见事实来源 |
 | 差旅工作区和生命周期事件 | SQLite 或 PostgreSQL | 长期差旅上下文与审计 |
+| 差旅长期记忆和撤销事件 | SQLite 或 PostgreSQL | 显式同意的可过期个人记忆 |
 | 长期酒店偏好 | PostgreSQL | 跨会话偏好 |
 | 偏好缓存 | Redis | TTL 缓存与回填 |
 | Durable run、事件和 checkpoint | PostgreSQL | 恢复、接管和审计 |
@@ -51,6 +53,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 - `TRAVEL_DURABLE_EXECUTION` 默认关闭，生产启用需要先完成故障演练。
 - `TRAVEL_EXECUTION_KEY` 必须在所有 Worker 间保持一致，密钥轮换需要排空旧任务并重新配置。
 - Trip Workspace 当前提供差旅上下文和生命周期管理，预订、支付、取消和外部订单状态仍需接入具备幂等回调的供应商接口。
+- 长期记忆当前提供通用事实存储和快照审计，自动从自然语言中提取并写入记忆仍保持关闭，避免模型隐式学习用户偏好。
 - 每个 Run 具备工具次数和总运行时间预算，供应商连续可重试失败会触发短时熔断。
 
 ## 4. 已完成的实测验收
