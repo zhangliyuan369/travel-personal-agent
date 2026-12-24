@@ -56,6 +56,7 @@ services:
       TRAVEL_DB: /var/lib/travel/travel.sqlite3
       TRAVEL_POSTGRES_DSN: postgresql://travel:${TRAVEL_PG_PASSWORD:?Missing database password}@postgres:5432/travel
       TRAVEL_DURABLE_EXECUTION: ${TRAVEL_DURABLE_EXECUTION:-off}
+      TRAVEL_EXECUTION_KEY: ${TRAVEL_EXECUTION_KEY:-}
       TRAVEL_WORKER_ID: ${TRAVEL_WORKER_ID:-api-1}
       TRAVEL_RUN_MAX_TOOL_CALLS: ${TRAVEL_RUN_MAX_TOOL_CALLS:-12}
       TRAVEL_RUN_MAX_SECONDS: ${TRAVEL_RUN_MAX_SECONDS:-45}
