@@ -17,6 +17,7 @@ from .accounts import Directory
 from .amap_weather import AmapWeather
 from .durable_store import DurableStore
 from .execution_api import execution_router
+from .execution_manager import ExecutionManager
 from .external import External
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .maps import Amap, MapTransport
@@ -112,6 +113,7 @@ def create_app(
         durable_store=durable,
         worker_id=os.getenv("TRAVEL_WORKER_ID", f"planner-{os.getpid()}"),
     )
+    execution_manager = ExecutionManager(planner, durable, tracing)
 
     def permissions(owner: str) -> frozenset[str]:
         allowed = DEFAULT_ACCESS if grants is None else frozenset(grants.get(owner, ()))
@@ -131,6 +133,7 @@ def create_app(
                 await asyncio.to_thread(verify_source, path, journal_dsn)
             yield
         finally:
+            await execution_manager.shutdown()
             try:
                 if extractor:
                     await extractor.close()
@@ -156,7 +159,7 @@ def create_app(
 
     app.include_router(preference_router(profiles, authenticate, permissions))
     app.include_router(plan_router(planner, authenticate, permissions))
-    app.include_router(execution_router(durable, authenticate))
+    app.include_router(execution_router(durable, authenticate, execution_manager, permissions))
 
     @app.get("/healthz")
     def health():
