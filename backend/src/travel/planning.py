@@ -12,6 +12,8 @@ from pydantic import Field, ValidationError, model_validator
 
 from .budget import REQUIRED, Option, StrictModel
 from .dag import execute_dag
+from .durable_store import DurableStore
+from .execution import Checkpoint, DurableRun
 from .extraction import Extractor, UnsupportedInput
 from .intents import Intent, Patch, Trip, extract_patch, merge
 from .itinerary_text import split_schedule
@@ -19,7 +21,7 @@ from .memory import HotelChoice, HotelRequest, recommend, resolve_choice, split_
 from .policy import PolicyService, topics
 from .preferences import Preferences
 from .registry import Registry, SkillFailure
-from .runs import Journal, RequestRef, Snapshot
+from .runs import Journal, RequestRef, Snapshot, StorageUnavailable
 from .telemetry import metadata
 from .weather import Forecast
 
@@ -292,6 +294,8 @@ class Planner:
         *,
         preferences: Preferences,
         policies: PolicyService,
+        durable_store: DurableStore | None = None,
+        worker_id: str = "planner",
     ):
         self.store = store
         self.preferences = preferences
@@ -300,6 +304,8 @@ class Planner:
         self.tracing = registry.tracing
         self.extractor = extractor
         self.clock = clock
+        self.durable_store = durable_store
+        self.worker_id = worker_id
         self.locks = [asyncio.Lock() for _ in range(64)]
 
     def _authorize_history(self, plan: Plan, owner: str, allowed: frozenset[str]):
@@ -315,6 +321,73 @@ class Planner:
         return plan
 
     async def run(
+        self, owner: str, key: str, turn: PlanTurn, allowed: frozenset[str], root
+    ) -> Plan:
+        """Execute one turn with a fenced durable lease when enabled.
+
+        The journal remains the user-visible source of truth. Durable execution
+        records the lease, checkpoint reference, and terminal outcome so a worker
+        crash can be reconciled without storing prompts or complete responses.
+        """
+        if self.durable_store is None:
+            return await self._run(owner, key, turn, allowed, root)
+
+        durable = DurableRun(owner=owner)
+        try:
+            await asyncio.to_thread(self.durable_store.create, durable)
+            claimed = await asyncio.to_thread(
+                self.durable_store.claim, self.worker_id, 30, durable.run_id
+            )
+            if claimed is None:
+                raise RuntimeError("durable run was not claimable")
+            _, token = claimed
+        except Exception as exc:
+            raise StorageUnavailable() from exc
+
+        try:
+            result = await self._run(owner, key, turn, allowed, root)
+            checkpoint = Checkpoint.from_reference(
+                "plan",
+                1,
+                turn.fingerprint(),
+                f"receipt://plan/{result.run_id}/{result.version}",
+                result.model_dump_json(),
+                "travel.planner@0.15.0",
+                datetime.now(UTC) + timedelta(hours=24),
+            )
+            await asyncio.to_thread(
+                self.durable_store.checkpoint,
+                durable.run_id,
+                self.worker_id,
+                token,
+                checkpoint,
+            )
+            terminal = {
+                "SUCCEEDED": "DONE",
+                "WAITING_INPUT": "WAITING",
+            }.get(result.status, "REVIEW")
+            await asyncio.to_thread(
+                self.durable_store.finish,
+                durable.run_id,
+                self.worker_id,
+                token,
+                terminal,
+            )
+            return result
+        except Exception:
+            try:
+                await asyncio.to_thread(
+                    self.durable_store.finish,
+                    durable.run_id,
+                    self.worker_id,
+                    token,
+                    "RETRY",
+                )
+            except Exception as cleanup_exc:  # noqa: BLE001 - preserve the original failure
+                metadata(root, durable_cleanup_error=type(cleanup_exc).__name__)
+            raise
+
+    async def _run(
         self, owner: str, key: str, turn: PlanTurn, allowed: frozenset[str], root
     ) -> Plan:
         async with self.locks[hash((owner, key)) % len(self.locks)]:
