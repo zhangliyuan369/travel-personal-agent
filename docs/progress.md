@@ -11,6 +11,7 @@
 - 同日增加异步执行入口、SSE 事件流、取消和优雅关闭，cloud check 达到 401 项通过。
 - 12 月 24 日完成跨进程 durable Worker 批次。新增 PostgreSQL 领取轮询、租约心跳、进程退出后的 `RETRY` 接管、Fernet 加密请求载荷、并发幂等冲突保护和统一运维配置。生产开关仍默认关闭，启用前需要固定密钥并完成断电恢复演练。
 - 12 月 24 日完成个人差旅工作区批次。新增 owner-scoped Trip Workspace、受控生命周期状态、乐观版本、追加事件、`trip_id` 到 Planner 的上下文注入，以及计划提交后的工作区同步。工作区 API 与计划 API 均完成隔离和回归测试。
+- 12 月 24 日完成长期记忆治理批次。新增通用 Travel Memory Store、显式同意、来源和作用域、TTL 过期、版本撤销、owner 隔离与事件审计。Planner 将有效记忆快照写入计划回执，模型没有直接记忆写权限。
 - 后续候选代码去除常规部署与测试的本地模型依赖，保留 `qwen3.7-flash`。新增[40 题检索对照](rag-evaluation.md)，实跑 BM25 首轮召回 29/39，补检后 26/26 找齐证据，正确拒答 14/14。BGE 与 Qwen3 两套嵌入、重排交叉测试已通过模拟接口，云端对照已完成 BGE/BGE、Qwen3/Qwen3、BGE/Qwen3 三组。BGE/BGE 的 Dense Recall@4 为 97.44%，Rerank Recall@4 为 94.87%，MRR 为 0.9295，nDCG@4 为 0.9325，最终答案 26/26，正确拒答 14/14。Qwen3/BGE 在最后一组的 `exact_cap` 请求超时，未纳入质量结论。生产固定使用 BGE/BGE，Qwen3 仅保留为离线候选。
 
 ## V2 实际开发进度
