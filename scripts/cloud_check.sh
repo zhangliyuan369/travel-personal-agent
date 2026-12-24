@@ -5,19 +5,34 @@ cd "$(dirname "$0")/.."
 if [[ $(id -u) == 0 ]]; then echo 'Run as an unprivileged user.' >&2; exit 2; fi
 umask 077
 tmp=$(mktemp -d)
+if command -v uv >/dev/null 2>&1; then
+    create_venv() { uv venv --python 3.12 "$1"; }
+    install_packages() { local venv=$1; shift; uv pip install --python "$venv/bin/python" "$@"; }
+else
+    python_bin=""
+    for candidate in python3.12 python3.11 python3; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))'; then
+            python_bin=$(command -v "$candidate")
+            break
+        fi
+    done
+    [[ -n "$python_bin" ]] || { echo '需要 uv 或 Python 3.11+。'; exit 2; }
+    create_venv() { "$python_bin" -m venv "$1"; }
+    install_packages() { local venv=$1; shift; "$venv/bin/python" -m pip install --disable-pip-version-check --no-input "$@"; }
+fi
 cleanup() {
   if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
   if [[ -f "$tmp/pg/postmaster.pid" ]]; then "$pg/pg_ctl" -D "$tmp/pg" -m fast -w stop; fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-uv venv --python 3.12 "$tmp/app"
-uv venv --python 3.12 "$tmp/services"
+create_venv "$tmp/app"
+create_venv "$tmp/services"
 py="$tmp/app/bin/python"
-uv pip install --python "$py" -e '.[dev,trace,agent,memory]'
+install_packages "$tmp/app" -e '.[dev,trace,agent,memory]'
 # Keep server packages out of the application's Python dependency graph.
-uv pip install --python "$tmp/services/bin/python" pgserver==0.1.4 redislite==6.2.912183
-pg="$tmp/services/lib/python3.12/site-packages/pgserver/pginstall/bin"
+install_packages "$tmp/services" pgserver==0.1.4 redislite==6.2.912183
+pg="$($tmp/services/bin/python -c 'import pathlib, pgserver; print(pathlib.Path(pgserver.__file__).parent / "pginstall" / "bin")')"
 "$py" -c 'import secrets; print(secrets.token_hex(24))' > "$tmp/pw"
 read -r db_port cache_port < <("$py" - <<'PY'
 from socket import socket
