@@ -12,7 +12,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 
 ### 2.1 请求与执行
 
-- FastAPI 提供 `/api/v1/plans`、`/api/v1/chat`、`/api/v1/skills` 和 `/api/v1/ask`。
+- FastAPI 提供 `/api/v1/trips`、`/api/v1/plans`、`/api/v1/chat`、`/api/v1/skills` 和 `/api/v1/ask`。
 - Planner 使用显式字段提取、依赖感知 DAG 和有限重试执行多意图任务。
 - Registry 统一管理 Skill 的输入模型、输出模型、权限、超时和依赖关系。
 - Journal 保存用户可见的版本化回执，并实现幂等键、乐观版本和历史回放。
@@ -60,7 +60,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 最新 cloud check 结果为：
 
 ```text
-403 passed, 1 deselected
+405 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
