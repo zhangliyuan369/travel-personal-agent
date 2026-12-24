@@ -86,7 +86,7 @@ sudo bash scripts/deploy.sh backup && sudo bash scripts/deploy.sh up && sudo bas
 
 ## 比较模型
 
-当前使用[40 题专项评测](rag-evaluation.md)。首选 `bash scripts/rag_cloud.sh --factorial` 分开对照嵌入与重排。无需重建常驻服务，会产生最高 640 次外部请求，可能计费。
+当前使用[40 题专项评测](rag-evaluation.md)。首选 `bash scripts/rag_cloud.sh --factorial` 分开对照嵌入与重排。无需重建常驻服务，最多预留 640 次外部请求，重试也计入上限，可能计费。遇到 429 时按报告中的续跑命令恢复，不要重复执行新的 factorial。
 
 ### 复现旧版 30 题
 

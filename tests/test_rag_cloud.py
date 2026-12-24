@@ -192,6 +192,10 @@ case "$2" in
  run)
     [[ "$*" == *"--read-only"* && "$*" == *"--mode factorial"* ]]
     [[ "$*" != *"fixture-key"* && "$*" != *".env.cloud"* && "$*" != *"--env-file"* ]]
+    [[ "$*" == *"--checkpoint /reports/checkpoint.json"* ]]
+    if [[ "$*" == *"--resume"* ]]; then
+        [[ "$*" == *"--report /reports/resume."* ]]
+    fi
     [[ "$(cat)" == "fixture-key" ]]
     echo ran
     ;;
@@ -217,6 +221,16 @@ esac
     result = run("--factorial")
     assert result.returncode == 0 and "ran" in result.stdout
     assert "fixture-key" not in result.stdout + result.stderr
+    (out,) = (tmp_path / "var" / "evals").iterdir()
+    path = str(out.relative_to(tmp_path))
+    assert run("--factorial", "--resume", "../wrong").returncode == 2
+    assert run("--factorial", "--resume", path).returncode == 2
+    (out / "checkpoint.json").write_text("{}")
+    assert run("--compare", "--resume", path).returncode == 2
+    assert run("--factorial", "--resume", path).returncode == 0
+    assert len(list(out.glob("resume.*/summary.log"))) == 1
+    (out / "candidate.commit").write_text("other")
+    assert run("--factorial", "--resume", path).returncode == 2
     for f in (tmp_path / "var").rglob("*"):
         if f.is_file():
             assert "fixture-key" not in f.read_text()
@@ -227,7 +241,9 @@ def test_report_stops_on_degradation_and_keeps_previous_runs(tmp_path, monkeypat
     monkeypatch.setenv("SILICONFLOW_API_KEY", "synthetic-key-only")
     monkeypatch.setattr("sys.argv", ["rag", "--mode", "factorial", "--report", str(path)])
     cloud = rag.Cloud
-    transport = httpx.MockTransport(lambda _: httpx.Response(429, text="provider-debug"))
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(429, text="provider-debug", headers={"Retry-After": "3600"})
+    )
     monkeypatch.setattr(rag, "Cloud", lambda *args: cloud(*args, transport=transport))
     with pytest.raises(SystemExit, match="HTTP 429"):
         rag.main()

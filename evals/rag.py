@@ -17,6 +17,7 @@ from travel.retrieval import bm25, rrf
 from travel.siliconflow import MODELS, SiliconFlow
 from travel.telemetry import Telemetry
 
+from . import rag_control as control
 from .rag_cases import CASES, CONTEXTS, corpus
 
 
@@ -82,18 +83,47 @@ class Cloud(SiliconFlow):
         self.unmetered = Counter()
         self.failure = None
         self.timings = {"embeddings": [], "rerank": []}
+        self.trial = None
+        self.limited = Counter()
+        self.limited_model = None
+        self.wait_s = 0.0
 
     def _call(self, endpoint, model, **body):
-        start = perf_counter()
-        try:
-            data = super()._call(endpoint, model, **body)
-        except httpx.HTTPStatusError as exc:
-            self.failure = f"{endpoint} HTTP {exc.response.status_code}"
-            raise
-        except httpx.HTTPError as exc:
-            self.failure = endpoint + " " + type(exc).__name__
-            raise
-        self.timings[endpoint].append((perf_counter() - start) * 1000)
+        retries = 0
+        while True:
+            if self.trial:
+                before = perf_counter()
+                try:
+                    self.trial.reserve(model)
+                except (RuntimeError, OSError) as exc:
+                    self.failure = "request budget or checkpoint unavailable"
+                    raise RuntimeError(self.failure) from exc
+                self.wait_s += perf_counter() - before
+            start = perf_counter()
+            try:
+                data = super()._call(endpoint, model, **body)
+                self.timings[endpoint].append((perf_counter() - start) * 1000)
+                break
+            except httpx.HTTPStatusError as exc:
+                response = exc.response
+                if response.status_code != 429 or not self.trial:
+                    self.failure = f"{endpoint} HTTP {response.status_code}"
+                    raise
+                kind = control.limit_kind(response)
+                self.limited[endpoint] += 1
+                delay = control.retry_delay(response, retries)
+                if self.trial.state["reserved"] >= self.trial.ceiling:
+                    delay = None
+                control.log_limit(model, endpoint, kind, delay)
+                if delay is None:
+                    self.failure = f"{endpoint} HTTP 429 ({kind})"
+                    self.limited_model = model
+                    raise
+                self.wait_s += control.pause(delay)
+                retries += 1
+            except httpx.HTTPError as exc:
+                self.failure = endpoint + " " + type(exc).__name__
+                raise
         usage = data.get("usage")
         tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
         if type(tokens) is int and tokens >= 0:
@@ -186,8 +216,9 @@ def evaluate(clauses, cloud=None):
         {c.text for c in clauses}
     ) != len(clauses):
         raise ValueError("Synthetic fixture needs unique clause labels and texts")
-    rows = []
-    for case in CASES:
+    trial = cloud.trial if cloud else None
+    rows = trial.restore(cloud, CASES) if trial else []
+    for case in CASES[len(rows) :]:
         context = CONTEXTS[case.context]
         visible = {identity(c): c for c in clauses if c.source in context.sources}
         if not case.gold <= visible.keys() or bool(case.gold) == bool(case.error):
@@ -196,13 +227,17 @@ def evaluate(clauses, cloud=None):
         service.models = observer
         rankings = []
         query = case.query()
+        before_wait = cloud.wait_s if cloud else 0
         start = perf_counter()
         result = service.answer(query, case.context, rankings=rankings)
         elapsed = (perf_counter() - start) * 1000
+        overhead = (cloud.wait_s - before_wait) * 1000 if cloud else 0
         if observer and observer.blocked:
             raise RuntimeError("Blocked unauthorized model input " + case.name)
         if result.degraded:
             # Fail fast instead of crediting a lexical fallback to the candidate model.
+            if trial:
+                trial.record(cloud, rows)
             cause = cloud.failure or "invalid model response"
             raise RuntimeError(f"{case.name} {cause}, hybrid run rejected")
         passes = [[identity(c) for c in ranking.hits] for ranking in rankings]
@@ -227,9 +262,14 @@ def evaluate(clauses, cloud=None):
                 "refused": result.status == "FAILED",
                 "pass": ok,
                 "checked_calls": observer.checked if observer else 0,
-                "ms": round(elapsed, 3),
+                "ms": round(max(0, elapsed - overhead), 3),
+                "wall_ms": round(elapsed, 3),
             }
         )
+        if trial:
+            trial.record(cloud, rows)
+            if len(rows) % 5 == 0:
+                print(f"{cloud.mode} {len(rows)}/{len(CASES)}", flush=True)
     return {"summary": summarize(rows, cloud), "cases": rows}
 
 
@@ -281,6 +321,9 @@ def summarize(rows, cloud):
             embedding=cloud.embedding,
             reranker=cloud.ranker,
             requests=dict(cloud.calls),
+            rate_limited=dict(cloud.limited),
+            evaluation_overhead_s=round(cloud.wait_s, 3),
+            wall_ms=percentiles(r["wall_ms"] for r in rows),
             request_ms={k: percentiles(v) for k, v in cloud.timings.items()},
             known_tokens=dict(cloud.tokens),
             unmetered_requests=dict(cloud.unmetered),
@@ -321,7 +364,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["bm25", "compare", "factorial"], default="bm25")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.resume and not args.checkpoint:
+        parser.error("--resume requires --checkpoint")
+    if args.checkpoint and args.mode == "bm25":
+        parser.error("Select a cloud comparison before checkpointing")
+    if args.checkpoint and args.report and args.checkpoint.resolve() == args.report.resolve():
+        parser.error("Use separate report and checkpoint files")
     if args.report and args.report.exists():
         raise SystemExit("Use a fresh report file.")
     clauses = corpus()
@@ -334,27 +385,63 @@ def main():
     }
     print("rag-dev-1", data["sha256"], flush=True)
     runs = data["runs"]
-    for embed, rank in [("bm25", "bm25"), *pairs(args.mode)]:
+    matrix = pairs(args.mode)
+    signature = {
+        "version": 1,
+        "mode": args.mode,
+        "sha256": data["sha256"],
+        "models": {k: list(v) for k, v in MODELS.items()},
+    }
+    key = os.environ.get("SILICONFLOW_API_KEY", "").strip() if matrix else ""
+    if matrix and not key:
+        raise SystemExit("Missing SiliconFlow configuration")
+    trial = control.Trial(
+        args.checkpoint,
+        resume=args.resume,
+        signature=signature,
+        ceiling=4 * len(CASES) * len(matrix),
+    )
+    blocked = set()
+    pending = {}
+    for embed, rank in [("bm25", "bm25"), *matrix]:
         label = "bm25" if embed == "bm25" else embed + "/" + rank
         cloud = None
         if embed != "bm25":
-            key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
-            if not key:
-                raise SystemExit("Missing SiliconFlow configuration")
+            if blocked.intersection((MODELS[embed][0], MODELS[rank][1])):
+                pending[label] = "skipped due to HTTP 429 on a shared model"
+                print(label, pending[label], flush=True)
+                continue
             cloud = Cloud(key, embed, rank)
+            cloud.trial = trial
         try:
             run = evaluate(clauses, cloud)
         except RuntimeError as exc:
-            if args.report:
-                data["incomplete"] = label
-                with args.report.open("x", encoding="utf-8") as fp:
-                    json.dump(data, fp, ensure_ascii=False, indent=2)
-            raise SystemExit(f"{label} aborted: {exc}") from None
+            pending[label] = str(exc)
+            print(f"{label} aborted: {exc}", flush=True)
+            if cloud and cloud.limited_model:
+                blocked.add(cloud.limited_model)
+                continue
+            break
         finally:
             if cloud:
                 cloud.close()
         runs[label] = run
         print(label, json.dumps(run["summary"], ensure_ascii=False), flush=True)
+    if matrix:
+        data["reserved"] = trial.state["reserved"]
+        data["ceiling"] = trial.ceiling
+        print(f"累计预留请求 {data['reserved']}/{trial.ceiling}（含重试）", flush=True)
+    if pending:
+        for embed, rank in matrix:
+            name = embed + "/" + rank
+            if name not in runs:
+                pending.setdefault(name, "not started")
+        data["incomplete"] = next(iter(pending))
+        data["pending"] = pending
+        if args.report:
+            with args.report.open("x", encoding="utf-8") as fp:
+                json.dump(data, fp, ensure_ascii=False, indent=2)
+        raise SystemExit("Incomplete: " + " | ".join(f"{k}: {v}" for k, v in pending.items()))
     changes = data["paired"] = {}
     for source, target in [
         ("bm25", "bge/bge"),
@@ -372,6 +459,8 @@ def main():
         with args.report.open("x", encoding="utf-8") as fp:
             json.dump(data, fp, ensure_ascii=False, indent=2)
             fp.write("\n")
+    trial.state["finished"] = True
+    trial.save()
     return int(any(r["summary"]["failed"] for r in data["runs"].values()))
 
 
