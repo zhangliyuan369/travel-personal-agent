@@ -18,6 +18,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - Journal 保存用户可见的版本化回执，并实现幂等键、乐观版本和历史回放。
 - Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint 和单调事件序列。
 - 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
+- 异步执行入口提供后台任务提交、SSE 事件流和优雅关闭，长任务可以与 HTTP 请求生命周期分离。
 
 ### 2.2 数据边界
 
@@ -53,7 +54,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 最新 cloud check 结果为：
 
 ```text
-400 passed, 1 deselected
+401 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
@@ -83,6 +84,7 @@ READY → RUNNING → RETRY → RUNNING → DONE
 ## 5. 当前限制
 
 - Durable execution 当前覆盖计划请求边界，工具节点级 checkpoint 仍需单独设计。
+- 当前异步后台任务仍由 API 进程内管理，跨进程 Worker 队列和请求载荷恢复需要下一阶段完成。
 - 自动化恢复演练使用临时 PostgreSQL，生产启用前还需要维护窗口和真实备份恢复验证。
 - 当前评测集以合成和规则冻结样本为主，尚未形成经过人工复核的黄金数据集。
 - 当前报告没有把模型成本、P95、工具误调用率和跨版本回归统一收敛到一个长期仪表盘。
