@@ -253,18 +253,20 @@ class DurableStore:
             )
             db.commit()
 
-    def cancel(self, run_id: UUID, actor: str = "api"):
+    def cancel(self, run_id: UUID, actor: str = "api", owner: str | None = None):
         now = datetime.now(UTC)
         with self._connect() as db:
             row = db.execute(
-                "SELECT status,fencing_token FROM travel_execution_runs WHERE run_id=%s FOR UPDATE",
+                "SELECT owner,status,fencing_token FROM travel_execution_runs WHERE run_id=%s FOR UPDATE",
                 (run_id,),
             ).fetchone()
             if not row:
                 raise KeyError(str(run_id))
-            if row[0] in {"DONE", "REVIEW", "CANCELLED"}:
-                raise ExecutionConflict(f"cannot cancel from {row[0]}")
-            token = row[1] + 1
+            if owner is not None and row[0] != owner:
+                raise KeyError(str(run_id))
+            if row[1] in {"DONE", "REVIEW", "CANCELLED"}:
+                raise ExecutionConflict(f"cannot cancel from {row[1]}")
+            token = row[2] + 1
             db.execute(
                 """UPDATE travel_execution_runs SET status='CANCELLED',fencing_token=%s,
                    lease_owner=NULL,lease_until=NULL,updated_at=%s WHERE run_id=%s""",
