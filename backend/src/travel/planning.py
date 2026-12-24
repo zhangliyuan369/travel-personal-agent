@@ -22,6 +22,7 @@ from .policy import PolicyService, topics
 from .preferences import Preferences
 from .registry import Registry, SkillFailure
 from .runs import Journal, RequestRef, Snapshot, StorageUnavailable
+from .runtime_policy import ExecutionBudget
 from .telemetry import metadata
 from .weather import Forecast
 
@@ -524,6 +525,7 @@ class Planner:
                     graph[name] = ()
 
             started = perf_counter()
+            run_budget = ExecutionBudget()
 
             async def run_node(skill: Intent, inputs: list[Step]) -> Step:
                 parent = inputs[0] if inputs else None
@@ -557,6 +559,7 @@ class Planner:
                     started,
                     skill in patch.intents,
                     owner,
+                    run_budget,
                 )
 
             tasks = await execute_dag(graph, run_node)
@@ -633,6 +636,7 @@ class Planner:
         started: float,
         requested: bool,
         owner: str,
+        budget: ExecutionBudget,
     ) -> Step:
         with self.tracing.span("plan.task") as span:
             begin = perf_counter()
@@ -642,7 +646,7 @@ class Planner:
             if step is not None:
                 step.attempts = 0
             elif skill == "weather_query":
-                step = await self._query_weather(trip, allowed)
+                step = await self._query_weather(trip, allowed, budget)
             else:
                 try:
                     data = trip.budget.model_dump()
@@ -666,6 +670,7 @@ class Planner:
                         allowed,
                         upstream=upstream.result if upstream else None,
                         owner=owner,
+                        budget=budget,
                     )
                     step = Step(
                         skill=skill,
@@ -701,7 +706,9 @@ class Planner:
             )
             return step
 
-    async def _query_weather(self, trip: Trip, allowed: frozenset[str]) -> Step:
+    async def _query_weather(
+        self, trip: Trip, allowed: frozenset[str], budget: ExecutionBudget
+    ) -> Step:
         data = {"city": trip.city, "region": trip.region}
         attempts = 0
         try:
@@ -711,7 +718,9 @@ class Planner:
                 while True:
                     attempts += 1
                     try:
-                        result = await self.registry.invoke("weather_query", data, allowed)
+                        result = await self.registry.invoke(
+                            "weather_query", data, allowed, budget=budget
+                        )
                         step = _weather(result, trip)
                         step.attempts = attempts
                         return step
