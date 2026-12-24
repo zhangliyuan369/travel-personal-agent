@@ -34,6 +34,7 @@ from .skill_api import skill_router
 from .skills import DEFAULT_ACCESS, build_registry
 from .telemetry import Telemetry
 from .telemetry import from_env as tracing_from_env
+from .trip_workspace import TripWorkspaceStore, trip_router
 from .weather import OpenMeteo
 
 
@@ -95,6 +96,7 @@ def create_app(
 
     plan_store = Journal(path, "plan_turns", Plan, dsn=journal_dsn)
     profiles = preferences or Preferences(path, journal_dsn)
+    workspace_store = TripWorkspaceStore(path, journal_dsn)
     durable_mode = os.getenv("TRAVEL_DURABLE_EXECUTION", "off").lower()
     if durable_mode not in {"off", "active"}:
         raise ValueError("Invalid TRAVEL_DURABLE_EXECUTION")
@@ -114,6 +116,7 @@ def create_app(
         preferences=profiles,
         policies=policies,
         durable_store=durable,
+        workspace_store=workspace_store,
         worker_id=os.getenv("TRAVEL_WORKER_ID", f"planner-{os.getpid()}"),
     )
     def permissions(owner: str) -> frozenset[str]:
@@ -128,6 +131,7 @@ def create_app(
             await asyncio.to_thread(store.initialize)
             await asyncio.to_thread(plan_store.initialize)
             await asyncio.to_thread(profiles.initialize)
+            await asyncio.to_thread(workspace_store.initialize)
             if durable:
                 await asyncio.to_thread(durable.initialize)
             if journal_dsn and path.is_file():
@@ -163,6 +167,7 @@ def create_app(
 
     app.include_router(preference_router(profiles, authenticate, permissions))
     app.include_router(plan_router(planner, authenticate, permissions))
+    app.include_router(trip_router(workspace_store, authenticate, permissions))
     app.include_router(execution_router(durable, authenticate, execution_manager, permissions))
 
     @app.get("/healthz")
