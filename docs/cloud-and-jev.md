@@ -4,7 +4,7 @@
 
 ## 云端开发与回归
 
-在 Linux x86-64 云工作区使用普通用户，准备 Bash、uv、Python 3.12 和可安装 Python 依赖的网络。在仓库根目录运行
+在 Linux x86-64 云工作区使用普通用户，准备 Bash、uv 或 Python 3.11+、venv、pip 和可安装 Python 依赖的网络。在仓库根目录运行
 
 ```bash
 bash scripts/cloud_check.sh
@@ -75,9 +75,9 @@ bash scripts/jev_cloud.sh --docker --live
 
 去掉 `--live` 可以离线验证。在线时仅通过标准输入将 Jev 密钥传给临时容器，不挂载 .env.cloud。每组首条及每十条显示进度。valid 表示返回格式可用，是否识别正确见 exact。每轮开始会打印报告路径，第二次执行会重新计费。开发集 70 条和测试集 40 条分别输出，首条开发题兼作试跑。请先确认两组 errors 和 not_run 均为零，再比较两组结果。
 
-### 在有 uv 的云工作区运行
+### 在云工作区运行
 
-使用可以访问 jevmodel.org 的 Linux 云工作区，在开发分支仓库根目录运行。需要 Bash 和 uv。脚本会创建临时 Python 3.12 环境，结束后自动清理。以下两条命令按需选择。
+使用可以访问 jevmodel.org 的 Linux 云工作区，在开发分支仓库根目录运行。需要 Bash，以及 uv 或 Python 3.11+、venv 和 pip。脚本会创建临时 Python 环境，结束后自动清理。以下两条命令按需选择。
 
 ```bash
 # 离线跑规则基线
