@@ -14,6 +14,15 @@ class FakeStore:
     def read(self, *_args):
         return None, None
 
+    def find_request(self, *_args):
+        return None
+
+    def save_request(self, *_args):
+        self.calls.append(("save_request",))
+
+    def renew(self, *_args):
+        self.calls.append(("renew",))
+
     def create(self, run):
         self.calls.append(("create", run.run_id))
 
@@ -52,7 +61,13 @@ def test_async_submission_runs_to_terminal_state():
         assert submitted["status"] == "RUNNING"
         while manager.tasks:
             await asyncio.sleep(0)
-        assert [call[0] for call in store.calls] == ["create", "claim", "checkpoint", "finish"]
+        assert [call[0] for call in store.calls] == [
+            "create",
+            "save_request",
+            "claim",
+            "checkpoint",
+            "finish",
+        ]
         assert store.calls[-1][-1] == "DONE"
         await manager.shutdown()
 
