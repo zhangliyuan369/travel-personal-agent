@@ -13,6 +13,7 @@ from .budget import Budget
 from .extraction import UnsupportedInput, check_budget_source
 from .maps import PlaceQuery, RouteQuery
 from .registry import Registry, Skill, SkillFailure
+from .runtime_policy import ExecutionBudget
 from .usage import record_usage
 from .weather import WeatherQuery
 
@@ -21,13 +22,16 @@ class SkillTool(ToolBase):
     is_read_only = True
     is_concurrency_safe = True
 
-    def __init__(self, registry: Registry, skill: Skill, allowed: frozenset[str]):
+    def __init__(
+        self, registry: Registry, skill: Skill, allowed: frozenset[str], budget: ExecutionBudget
+    ):
         super().__init__()
         self.name = skill.name
         self.description = skill.description
         self.input_schema = skill.inputs.model_json_schema()
         self.registry = registry
         self.allowed = allowed
+        self.budget = budget
 
     async def check_permissions(self, tool_input, context):
         behavior = (
@@ -37,7 +41,7 @@ class SkillTool(ToolBase):
 
     async def call(self, **kwargs):
         try:
-            output = await self.registry.invoke(self.name, kwargs, self.allowed)
+            output = await self.registry.invoke(self.name, kwargs, self.allowed, budget=self.budget)
         except SkillFailure as exc:
             return ToolChunk(
                 content=[TextBlock(text=str(exc))],
@@ -51,8 +55,8 @@ class SkillTool(ToolBase):
         )
 
 
-def as_toolkit(registry: Registry, allowed: frozenset[str]) -> Toolkit:
-    return Toolkit(tools=[SkillTool(registry, s, allowed) for s in registry.visible(allowed)])
+def as_toolkit(registry: Registry, allowed: frozenset[str], budget: ExecutionBudget) -> Toolkit:
+    return Toolkit(tools=[SkillTool(registry, s, allowed, budget) for s in registry.visible(allowed)])
 
 
 PROMPT = """你是只读差旅助手。只调用一个适合本次请求的工具，不要编造缺失字段。
@@ -63,11 +67,13 @@ other_total 只接受明确的全程非住宿合计。酒店按每晚房价填�
 同一行程比较多个酒店用 trip_compare。无匹配或多意图时不调用工具。"""
 
 
-async def ask_one(model, registry: Registry, allowed: frozenset[str], message: str) -> dict:
+async def ask_one(
+    model, registry: Registry, allowed: frozenset[str], message: str, budget: ExecutionBudget
+) -> dict:
     """Use the model for one selection only. Return verified tool data without prose rewriting."""
     # Schedule constraints must come from explicit fields or the verified grammar.
     allowed = allowed - {"itinerary_plan", "policy_query", "web_search"}
-    toolkit = as_toolkit(registry, allowed)
+    toolkit = as_toolkit(registry, allowed, budget)
     schemas = await toolkit.get_tool_schemas()
     if not schemas:
         raise SkillFailure(403, "forbidden", "无可用技能")
