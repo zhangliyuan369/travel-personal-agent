@@ -103,16 +103,22 @@ class DurableStore:
             (run_id,),
         ).fetchone()[0]
 
-    def claim(self, worker: str, lease_seconds: int = 30):
+    def claim(self, worker: str, lease_seconds: int = 30, run_id: UUID | None = None):
         if lease_seconds < 1:
             raise ValueError("lease_seconds must be positive")
         now = datetime.now(UTC)
         until = now + timedelta(seconds=lease_seconds)
         with self._connect() as db:
+            predicate = "status IN ('READY','RETRY')"
+            args: tuple[object, ...] = ()
+            if run_id is not None:
+                predicate += " AND run_id=%s"
+                args = (run_id,)
             row = db.execute(
-                """SELECT run_id,owner,status,fencing_token,lease_owner,lease_until
-                   FROM travel_execution_runs WHERE status IN ('READY','RETRY')
-                   ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1"""
+                f"""SELECT run_id,owner,status,fencing_token,lease_owner,lease_until
+                   FROM travel_execution_runs WHERE {predicate}
+                   ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1""",
+                args,
             ).fetchone()
             if not row:
                 db.commit()
@@ -225,7 +231,7 @@ class DurableStore:
             db.commit()
 
     def finish(self, run_id: UUID, worker: str, token: int, status: ExecutionStatus):
-        if status not in {"DONE", "RETRY", "REVIEW", "RECONCILE"}:
+        if status not in {"DONE", "WAITING", "RETRY", "REVIEW", "RECONCILE"}:
             raise ValueError("invalid worker finish status")
         now = datetime.now(UTC)
         with self._connect() as db:
