@@ -36,7 +36,16 @@ def plan(api, updates, previous=None):
         )
     key = uuid4().hex
     result = post(api, PLANS, body, key)
-    require(result["status"] == "SUCCEEDED", "计划未完整执行，请检查各步骤权限及外部服务。")
+    if result["status"] != "SUCCEEDED":
+        details = ", ".join(
+            f"{step.get('skill')}={step.get('status')}"
+            + (f"({step.get('error')})" if step.get("error") else "")
+            for step in result.get("tasks", [])
+        )
+        require(
+            False,
+            f"计划未完整执行，status={result.get('status')}，tasks=[{details}]。",
+        )
     if previous:
         require(
             post(api, PLANS, body, key) == result
