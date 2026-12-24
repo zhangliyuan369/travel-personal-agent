@@ -44,6 +44,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - Durable worker 失去租约后不能提交迟到结果，接管 Worker 通过 fencing token 获得新执行权。
 - checkpoint 只接受递增 attempt，旧结果不能覆盖新结果。
 - `TRAVEL_DURABLE_EXECUTION` 默认关闭，生产启用需要先完成故障演练。
+- 每个 Run 具备工具次数和总运行时间预算，供应商连续可重试失败会触发短时熔断。
 
 ## 4. 已完成的实测验收
 
@@ -52,7 +53,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 最新 cloud check 结果为：
 
 ```text
-398 passed, 1 deselected
+400 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
