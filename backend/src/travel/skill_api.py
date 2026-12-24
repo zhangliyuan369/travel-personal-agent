@@ -8,6 +8,7 @@ from pydantic import Field
 from .budget import StrictModel
 from .extraction import AgentScopeExtractor
 from .registry import Registry, SkillFailure
+from .runtime_policy import ExecutionBudget
 from .telemetry import metadata
 
 
@@ -33,6 +34,7 @@ def skill_router(registry: Registry, authenticate, policy, extractor) -> APIRout
         ]
 
     async def execute(response, name, operation):
+        budget = ExecutionBudget()
         with registry.tracing.span("travel.skills", "chain", root=True) as root:
             headers = {}
             if root.is_recording():
@@ -40,7 +42,7 @@ def skill_router(registry: Registry, authenticate, policy, extractor) -> APIRout
                 response.headers.update(headers)
             metadata(root, route=name)
             try:
-                value = await operation()
+                value = await operation(budget)
             except SkillFailure as exc:
                 metadata(root, outcome=exc.code)
                 raise HTTPException(
@@ -51,8 +53,10 @@ def skill_router(registry: Registry, authenticate, policy, extractor) -> APIRout
 
     @router.post("/skills/{name}")
     async def call(name: str, arguments: dict, owner: Owner, response: Response):
-        async def invoke():
-            result = await registry.invoke(name, arguments, policy(owner), owner=owner)
+        async def invoke(budget):
+            result = await registry.invoke(
+                name, arguments, policy(owner), owner=owner, budget=budget
+            )
             return {"skill": name, "result": result.model_dump(mode="json")}
 
         return await execute(response, "direct", invoke)
@@ -66,11 +70,12 @@ def skill_router(registry: Registry, authenticate, policy, extractor) -> APIRout
         return await execute(
             response,
             "model",
-            lambda: ask_one(
+            lambda budget: ask_one(
                 extractor.model,
                 registry,
                 policy(owner),
                 question.message,
+                budget,
             ),
         )
 
