@@ -8,6 +8,8 @@
 
 一次 `/api/v1/plans` 请求会创建独立 durable run，领取短租约，完成现有 Planner 和 Journal 提交后写入受控 checkpoint，再记录 `DONE`、`WAITING` 或 `REVIEW`。异常会记录 `RETRY`，原始提示词和完整响应不会进入 durable 表。Journal 仍是用户可见回执的事实来源，durable 表承担恢复、接管和审计职责。
 
+启用后，客户端可以使用 `/api/v1/executions/{run_id}` 查询状态，使用 `/events?after=N` 断点读取事件，并通过 `POST /cancel` 请求取消。接口按服务端 owner 隔离，durable 未启用时统一返回 503。计划回执中的 `durable_run_id` 用于关联控制面记录。
+
 核心不变量如下。
 
 - 每次领取都会递增 fencing token
