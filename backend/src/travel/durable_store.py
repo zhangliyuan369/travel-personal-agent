@@ -15,13 +15,15 @@ from .execution import (
     ExecutionStatus,
     LeaseExpired,
 )
+from .execution_payload import PayloadCipher
 
 
 class DurableStore:
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, payload_key: str | None = None):
         if not dsn.strip():
             raise ValueError("Missing durable execution DSN")
         self.dsn = dsn
+        self.payload_cipher = PayloadCipher(payload_key) if payload_key else None
 
     def _connect(self):
         import psycopg
@@ -55,7 +57,63 @@ class DurableStore:
                     created_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (run_id, event_seq)
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS travel_execution_requests (
+                    run_id UUID PRIMARY KEY REFERENCES travel_execution_runs(run_id) ON DELETE CASCADE,
+                    owner TEXT NOT NULL, request_key TEXT NOT NULL,
+                    fingerprint CHAR(64) NOT NULL, payload TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL,
+                    UNIQUE (owner, request_key)
+                )
+            """)
             db.commit()
+
+    def save_request(self, run_id: UUID, owner: str, key: str, fingerprint: str, payload: str):
+        if self.payload_cipher is None:
+            raise ValueError("durable request encryption is not configured")
+        now = datetime.now(UTC)
+        encrypted = self.payload_cipher.encrypt(payload)
+        try:
+            with self._connect() as db:
+                db.execute(
+                    """INSERT INTO travel_execution_requests
+                       (run_id,owner,request_key,fingerprint,payload,created_at)
+                       VALUES (%s,%s,%s,%s,%s,%s)""",
+                    (run_id, owner, key, fingerprint, encrypted, now),
+                )
+                db.commit()
+        except Exception as exc:
+            import psycopg
+
+            if isinstance(exc, psycopg.errors.UniqueViolation):
+                raise ExecutionConflict("该请求标识已用于其他内容或正在执行") from exc
+            raise
+
+    def find_request(self, owner: str, key: str, fingerprint: str):
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT run_id,fingerprint FROM travel_execution_requests
+                   WHERE owner=%s AND request_key=%s""",
+                (owner, key),
+            ).fetchone()
+        if not row:
+            return None
+        if row[1] != fingerprint:
+            raise ExecutionConflict("该请求标识已用于其他内容")
+        return row[0]
+
+    def request_payload(self, run_id: UUID) -> tuple[str, str, str, str]:
+        if self.payload_cipher is None:
+            raise ValueError("durable request encryption is not configured")
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT owner,request_key,fingerprint,payload
+                   FROM travel_execution_requests WHERE run_id=%s""",
+                (run_id,),
+            ).fetchone()
+        if not row:
+            raise KeyError(str(run_id))
+        return row[0], row[1], row[2], self.payload_cipher.decrypt(row[3])
 
     def create(self, run: DurableRun) -> None:
         now = datetime.now(UTC)
