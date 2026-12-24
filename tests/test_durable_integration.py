@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from travel.durable_store import DurableStore
 from travel.planning import Planner, PlanTurn
 
@@ -14,6 +15,12 @@ class FakeDurableStore:
 
     def create(self, run):
         self.calls.append(("create", run.run_id))
+
+    def save_request(self, *_args):
+        self.calls.append(("save_request",))
+
+    def renew(self, *_args):
+        self.calls.append(("renew",))
 
     def claim(self, worker, lease_seconds, run_id):
         self.calls.append(("claim", worker, lease_seconds, run_id))
@@ -58,7 +65,13 @@ def test_planner_records_checkpoint_and_done_for_successful_turn():
     planner = planner_with_fake(store, run)
     turn = PlanTurn(session_id="s", message="查天气")
     assert asyncio.run(planner.run("alice", "key", turn, frozenset(), Root())) is result
-    assert [call[0] for call in store.calls] == ["create", "claim", "checkpoint", "finish"]
+    assert [call[0] for call in store.calls] == [
+        "create",
+        "save_request",
+        "claim",
+        "checkpoint",
+        "finish",
+    ]
     assert store.calls[-1][-1] == "DONE"
 
 
@@ -78,7 +91,7 @@ def test_planner_marks_retry_when_execution_raises():
 @pytest.mark.skipif(not DSN, reason="requires disposable PostgreSQL")
 def test_planner_durable_lifecycle_with_postgres():
     owner = "durable-planner-" + uuid4().hex
-    store = DurableStore(DSN)
+    store = DurableStore(DSN, Fernet.generate_key().decode())
     store.initialize()
     result = SimpleNamespace(
         status="WAITING_INPUT",
