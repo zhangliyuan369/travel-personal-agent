@@ -9,6 +9,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from .budget import StrictModel
+from .runtime_policy import (
+    CircuitBreaker,
+    ExecutionBudget,
+    ExecutionLimitExceeded,
+    RuntimeLimits,
+)
 from .telemetry import Telemetry, metadata
 
 
@@ -39,6 +45,8 @@ class Registry:
     def __init__(self, tracing: Telemetry):
         self.tracing = tracing
         self._skills: dict[str, Skill] = {}
+        self._limits = RuntimeLimits.from_env()
+        self._breakers: dict[str, CircuitBreaker] = {}
 
     def register(self, skill: Skill) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", skill.name) or skill.timeout <= 0:
@@ -63,15 +71,21 @@ class Registry:
         *,
         upstream: dict | None = None,
         owner: str | None = None,
+        budget: ExecutionBudget | None = None,
     ) -> StrictModel:
         skill = self.lookup(name, allowed)
+        breaker = self._breakers.setdefault(name, CircuitBreaker(self._limits))
         with self.tracing.span(f"skill.{skill.name}", "tool") as span:
             try:
+                breaker.before_call()
+                if budget:
+                    budget.before_tool(name)
                 try:
                     args = skill.inputs.model_validate(data)
                 except ValidationError as exc:
                     raise SkillFailure(422, "invalid_arguments", "请检查技能输入字段") from exc
-                async with asyncio.timeout(skill.timeout):
+                timeout = budget.timeout_for(skill.timeout) if budget else skill.timeout
+                async with asyncio.timeout(timeout):
                     if skill.needs_owner:
                         if not owner:
                             raise SkillFailure(403, "forbidden", "缺少服务端身份")
@@ -89,13 +103,23 @@ class Registry:
                         )
                 validated = skill.outputs.model_validate(result.model_dump())
             except SkillFailure as exc:
+                breaker.failure(exc.retryable)
                 metadata(span, outcome=exc.code)
                 raise
+            except ExecutionLimitExceeded as exc:
+                metadata(span, outcome=exc.code)
+                raise SkillFailure(429 if exc.code != "provider_circuit_open" else 503, exc.code, exc.message, retryable=True) from exc
             except TimeoutError as exc:
+                breaker.failure(True)
                 metadata(span, outcome="timeout")
                 raise SkillFailure(504, "timeout", "技能执行超时", retryable=True) from exc
             except Exception as exc:
+                breaker.failure(False)
                 metadata(span, outcome="failed")
                 raise SkillFailure(502, "failed", "技能暂不可用或返回数据不完整") from exc
+            else:
+                breaker.success()
             metadata(span, outcome=getattr(validated, "status", "SUCCEEDED"))
+            if budget:
+                metadata(span, **budget.metadata())
             return validated
