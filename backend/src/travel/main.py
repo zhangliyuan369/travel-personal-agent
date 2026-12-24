@@ -103,7 +103,10 @@ def create_app(
         durable_dsn = durable_dsn or journal_dsn
         if not durable_dsn:
             raise ValueError("TRAVEL_DURABLE_EXECUTION=active requires PostgreSQL DSN")
-        durable = DurableStore(durable_dsn)
+        execution_key = os.getenv("TRAVEL_EXECUTION_KEY")
+        if not execution_key:
+            raise ValueError("TRAVEL_DURABLE_EXECUTION=active requires TRAVEL_EXECUTION_KEY")
+        durable = DurableStore(durable_dsn, execution_key)
     planner = Planner(
         plan_store,
         registry,
@@ -113,11 +116,11 @@ def create_app(
         durable_store=durable,
         worker_id=os.getenv("TRAVEL_WORKER_ID", f"planner-{os.getpid()}"),
     )
-    execution_manager = ExecutionManager(planner, durable, tracing)
-
     def permissions(owner: str) -> frozenset[str]:
         allowed = DEFAULT_ACCESS if grants is None else frozenset(grants.get(owner, ()))
         return allowed if policies.scope(owner) else allowed - {"policy_query"}
+
+    execution_manager = ExecutionManager(planner, durable, tracing, permissions)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -131,6 +134,7 @@ def create_app(
                 from .migrate import verify_source
 
                 await asyncio.to_thread(verify_source, path, journal_dsn)
+            await execution_manager.start()
             yield
         finally:
             await execution_manager.shutdown()
