@@ -42,7 +42,7 @@ docker compose -p travel-agent --env-file .env.cloud -f compose.yaml logs --tail
 
 默认规则模式可直接查询示例政策、处理结构化差旅请求。启用千问时，使用云主机上的私有编辑器在 .env.cloud 中设置 TRAVEL_MODEL、TRAVEL_MODEL_KEY 和对应地域的 TRAVEL_MODEL_URL。启用上报时设置 TRAVEL_TRACING=1、LANGFUSE_BASE_URL、LANGFUSE_PROJECT_ID 和 LANGFUSE_SECRET_KEY。保存后再次执行 `bash scripts/deploy.sh up`。使用新生成的凭据，避免沿用曾公开过的密钥。
 
-[Jev 影子实验](cloud-and-jev.md)使用单独的云端脚本和密钥。它仅发送冻结的合成问题。需要 uv 和能访问服务商的网络。JevModel 密钥不会注入常驻服务。
+[Jev 影子实验](cloud-and-jev.md)使用单独的云端脚本和密钥。它仅发送冻结的合成问题。需要 uv 或 Python 3.11+、venv、pip 及能访问服务商的网络。JevModel 密钥不会注入常驻服务。
 
 ### 单独更换千问密钥
 
