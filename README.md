@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.16.0 · 长期记忆差旅助手**　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
 
 [V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [部署与验证记录](docs/verification-2026-12-23.md) · [云端检索模型评测](docs/rag-evaluation.md)
 
@@ -10,7 +10,13 @@
 
 [云端完整测试与 Jev 意图路由实验](docs/cloud-and-jev.md)　Linux 云工作区可运行 `bash scripts/cloud_check.sh`，无需在个人电脑上启动数据库。
 
-已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
+已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。系统提供 owner-scoped 的差旅工作区，保存行程上下文、生命周期状态和追加事件，并将工作区上下文注入后续计划。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
+
+### 差旅工作区
+
+`POST /api/v1/trips` 创建一个长期差旅工作区。工作区拥有独立的 `trip_id`、会话、行程上下文、版本和生命周期状态。后续 `POST /api/v1/plans` 请求可以携带同一个 `trip_id`，计划会继承工作区中的城市、日期、预算和排程条件，提交成功后追加 `plan_committed` 事件。
+
+工作区状态通过 `PATCH /api/v1/trips/{trip_id}` 以版本号推进，允许 `PLANNING`、`CONFIRMED`、`IN_PROGRESS`、`COMPLETED` 和 `CANCELLED` 的受控迁移。`GET /api/v1/trips/{trip_id}/events` 返回审计事件。工作区和计划均按认证 owner 隔离。
 
 ## 在本机启动
 
