@@ -1,6 +1,6 @@
 # 可恢复执行内核
 
-[架构决策](adr/002-execution.md) · [执行状态机](../backend/src/travel/execution.py) · [故障注入测试](../tests/test_execution.py)
+[架构决策](adr/002-execution.md) · [执行状态机](../backend/src/travel/execution.py) · [PostgreSQL 仓储](../backend/src/travel/durable_store.py) · [故障注入测试](../tests/test_execution.py)
 
 ## 当前增量
 
@@ -18,6 +18,6 @@
 
 ## 已验证
 
-4 个故障注入测试覆盖租约过期、Worker 接管、迟到提交、取消任务、检查点乱序和非法状态迁移。当前实现是内存中的协议模型，不能代替 PostgreSQL 持久化，也没有改变线上执行路径。
+5 个纯状态机测试覆盖租约过期、Worker 接管、迟到提交、取消任务、检查点乱序和非法状态迁移。2 个临时 PostgreSQL 测试覆盖 `SKIP LOCKED` 领取、reaper 接管、fencing token、检查点保存、事件读取和取消租约。当前仓储不能代替生产迁移，也没有改变线上执行路径。
 
-下一步实现 PostgreSQL 表、`SKIP LOCKED` 领取、短租约心跳和事务提交。完成故障演练后，再评估 `pi-durable` 或其他工作流框架的接入成本。
+下一步把任务图和现有 Planner 的提交边界映射到这些表，先做影子执行和恢复演练。完成故障演练后，再评估 `pi-durable` 或其他工作流框架的接入成本。
