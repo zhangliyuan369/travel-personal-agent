@@ -1,10 +1,10 @@
 # Travel Personal Agent 项目报告
 
-> 当前版本：0.15.x · 生产模型：`qwen3.7-flash` · RAG：`BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`
+> 当前版本：0.16.x · 生产模型：`qwen3.7-flash` · RAG：`BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`
 
 ## 1. 项目定位
 
-Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务。系统围绕预算核算、天气查询、政策检索、酒店比较、行程规划和酒店偏好记忆提供可审计的多轮任务执行能力。
+Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 Agent。系统围绕长期差旅工作区、预算核算、天气查询、政策检索、酒店比较、行程规划和酒店偏好记忆提供可审计的多轮任务执行能力。
 
 项目的核心目标是让每次 Agent 执行都具备明确的输入边界、工具权限、证据来源、幂等语义、版本约束和可回放结果。
 
@@ -16,6 +16,8 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - Planner 使用显式字段提取、依赖感知 DAG 和有限重试执行多意图任务。
 - Registry 统一管理 Skill 的输入模型、输出模型、权限、超时和依赖关系。
 - Journal 保存用户可见的版本化回执，并实现幂等键、乐观版本和历史回放。
+- Trip Workspace 保存一次差旅的上下文、生命周期状态和追加事件，`trip_id` 会绑定后续计划并继承城市、日期、预算与排程信息。
+- 工作区状态使用受控状态迁移和 `expected_version` 乐观锁，事件按序号追加并按 owner 隔离。
 - Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint、单调事件序列和跨进程 Worker 接管。
 - 异步请求的重放载荷使用 Fernet 加密持久化，Worker 心跳续租，进程崩溃后由其他实例从 `READY` 或 `RETRY` 继续执行。
 - 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
@@ -26,6 +28,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 | 数据 | 存储 | 作用 |
 | --- | --- | --- |
 | 计划回执和幂等记录 | SQLite 或 PostgreSQL Journal | 用户可见事实来源 |
+| 差旅工作区和生命周期事件 | SQLite 或 PostgreSQL | 长期差旅上下文与审计 |
 | 长期酒店偏好 | PostgreSQL | 跨会话偏好 |
 | 偏好缓存 | Redis | TTL 缓存与回填 |
 | Durable run、事件和 checkpoint | PostgreSQL | 恢复、接管和审计 |
@@ -47,6 +50,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - checkpoint 只接受递增 attempt，旧结果不能覆盖新结果。
 - `TRAVEL_DURABLE_EXECUTION` 默认关闭，生产启用需要先完成故障演练。
 - `TRAVEL_EXECUTION_KEY` 必须在所有 Worker 间保持一致，密钥轮换需要排空旧任务并重新配置。
+- Trip Workspace 当前提供差旅上下文和生命周期管理，预订、支付、取消和外部订单状态仍需接入具备幂等回调的供应商接口。
 - 每个 Run 具备工具次数和总运行时间预算，供应商连续可重试失败会触发短时熔断。
 
 ## 4. 已完成的实测验收
@@ -56,7 +60,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 最新 cloud check 结果为：
 
 ```text
-401 passed, 1 deselected
+403 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
