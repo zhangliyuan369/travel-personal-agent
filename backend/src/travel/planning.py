@@ -343,6 +343,14 @@ class Planner:
         durable = DurableRun(owner=owner)
         try:
             await asyncio.to_thread(self.durable_store.create, durable)
+            await asyncio.to_thread(
+                self.durable_store.save_request,
+                durable.run_id,
+                owner,
+                key,
+                turn.fingerprint(),
+                turn.model_dump_json(),
+            )
             claimed = await asyncio.to_thread(
                 self.durable_store.claim, self.worker_id, 30, durable.run_id
             )
