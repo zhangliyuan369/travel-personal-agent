@@ -79,7 +79,11 @@ class ExecutionManager:
             return
         task = asyncio.create_task(self._execute(durable, token, owner, key, turn, allowed))
         self.tasks[durable.run_id] = task
-        task.add_done_callback(lambda _: self.tasks.pop(durable.run_id, None))
+        task.add_done_callback(lambda done: self._forget_task(durable.run_id, done))
+
+    def _forget_task(self, run_id: UUID, task: asyncio.Task) -> None:
+        if self.tasks.get(run_id) is task:
+            self.tasks.pop(run_id, None)
 
     async def submit(self, owner: str, key: str, turn: PlanTurn, allowed) -> dict:
         if self.store is None:
