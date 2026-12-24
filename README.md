@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.15.0 · 多意图差旅助手**　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
 
 [V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [部署与验证记录](docs/verification-2026-12-23.md) · [云端检索模型评测](docs/rag-evaluation.md)
 
