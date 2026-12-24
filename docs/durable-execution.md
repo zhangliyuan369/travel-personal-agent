@@ -10,6 +10,8 @@
 
 启用后，客户端可以使用 `/api/v1/executions/{run_id}` 查询状态，使用 `/events?after=N` 断点读取事件，并通过 `POST /cancel` 请求取消。接口按服务端 owner 隔离，durable 未启用时统一返回 503。计划回执中的 `durable_run_id` 用于关联控制面记录。
 
+异步入口 `POST /api/v1/executions` 接受同一份 `PlanTurn` 和 `Idempotency-Key`，立即返回 durable run，后台任务继续执行。客户端可以连接 `/events/stream?after=N` 接收 SSE 事件，断线后使用事件序号续读。当前后台任务由 API 进程管理，事件和终态已持久化，进程级任务重建和跨进程请求载荷恢复仍需下一阶段的 Worker 队列完成。
+
 核心不变量如下。
 
 - 每次领取都会递增 fencing token
