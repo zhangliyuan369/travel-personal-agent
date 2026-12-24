@@ -59,7 +59,7 @@ sudo bash scripts/deploy.sh status
 
 已有常驻服务时，优先使用[分阶段发布手册](release-validation.md)核对运行模式、数据库回执、缓存与模型选工具。下方命令仅覆盖原外部服务验收。
 
-适用于正在运行的默认单用户实例，已保存高德天气、硅基流动 bge 或 qwen3、Tavily、千问及 Langfuse 配置。请在无其他写入的维护窗口执行。更新会重建 API，可能短暂中断。各步骤使用 && 连接，失败后停止，验收失败不会自动回滚。
+适用于正在运行的默认单用户实例，已保存高德天气、硅基流动 BGE、Tavily、千问及 Langfuse 配置。请在无其他写入的维护窗口执行。更新会重建 API，可能短暂中断。各步骤使用 && 连接，失败后停止，验收失败不会自动回滚。
 
 ```bash
 sudo bash scripts/deploy.sh backup && sudo bash scripts/deploy.sh up && sudo bash scripts/deploy.sh verify-live
@@ -99,6 +99,6 @@ sudo docker exec -i travel-agent-api-1 python - --siliconflow compare < evals/po
 - 默认组合为 BAAI/bge-m3 和 BAAI/bge-reranker-v2-m3。候选组合为 Qwen/Qwen3-Embedding-8B 和 Qwen/Qwen3-Reranker-8B。每组使用独立的向量缓存。
 - 先看 22 个可答问题的 exact_evidence_sets 和 8 个负例的 correct_refusals，再看 first_hit、raw_found_at_4 / gold_clauses、degradations、policy_ms.p95 和 requests。policy_ms 包含整次政策处理和补查，不包含 HTTP 服务入口及上游意图提取。平台实际计费以用量账单为准。
 - 任一组发生降级或答案不符，脚本输出报告并返回非零状态。不要把降级后的正确回答计作远程模型成功。30 条只用于开发对照，不能据此推断生产通过率。质量接近时优先选延迟低、费用低的组合。
-- 只有对照结果支持才切换。执行 `python3 scripts/configure_external.py --siliconflow --profile qwen3 --save`，通过后重新部署。切回默认组合用 --profile bge。
+- 生产固定使用 `bge`。Qwen3 仅用于离线对照，不能通过单机发布验收。
 
 接口文档包括[向量](https://docs.siliconflow.cn/docs/api/embeddings-post)、[重排](https://docs.siliconflow.cn/docs/api/rerank-post)、[地点搜索](https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch)、[路径规划](https://lbs.amap.com/api/webservice/guide/api/newroute)、[天气](https://dev.qweather.com/docs/api/weather/)和[网页搜索](https://docs.tavily.com/documentation/api-reference/endpoint/search)。

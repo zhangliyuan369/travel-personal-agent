@@ -15,7 +15,7 @@
 | bge/qwen3 | BAAI/bge-m3 | Qwen/Qwen3-Reranker-8B | 只换重排 |
 | qwen3/qwen3 | Qwen/Qwen3-Embedding-8B | Qwen/Qwen3-Reranker-8B | 两项同时换 |
 
-混合搭配仅用于归因。常驻服务 `TRAVEL_RAG_PROFILE` 目前支持 `bge` 和 `qwen3` 两组整套配置。实验不会切换配置。部署镜像和常规云端回归均不下载、加载本地权重。未配置硅基流动时使用 BM25 词法检索。
+混合搭配仅用于归因。评测代码保留 `bge` 和 `qwen3` 两组整套配置，生产验收固定要求 `TRAVEL_RAG_PROFILE=bge`。实验不会切换常驻服务配置。部署镜像和常规云端回归均不下载、加载本地权重。未配置硅基流动时使用 BM25 词法检索。
 
 ## 复现
 

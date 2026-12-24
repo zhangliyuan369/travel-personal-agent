@@ -71,7 +71,7 @@ python -m uvicorn travel.main:from_env --factory --host 127.0.0.1
 
 ### 云端嵌入与重排
 
-服务没有配置 `SILICONFLOW_API_KEY` 时使用 BM25 词法检索。配置后通过硅基流动进行向量检索和重排。`TRAVEL_RAG_PROFILE=bge` 使用当前已验收的 BGE 组合，`qwen3` 使用 Qwen3 Embedding 8B 和 Qwen3 Reranker 8B。模型异常时在同一授权范围内回退 BM25 并标记 `degraded=true`。默认部署和云端回归无需本地模型或权重下载。历史离线实验入口独立保留。
+服务没有配置 `SILICONFLOW_API_KEY` 时使用 BM25 词法检索。配置后通过硅基流动进行向量检索和重排。`TRAVEL_RAG_PROFILE=bge` 固定使用当前生产组合 `BAAI/bge-m3` 和 `BAAI/bge-reranker-v2-m3`。Qwen3 Embedding 8B 和 Qwen3 Reranker 8B 仅保留为离线候选。模型异常时在同一授权范围内回退 BM25 并标记 `degraded=true`。默认部署和云端回归无需本地模型或权重下载。历史离线实验入口独立保留。
 
 [40 题专项评测](docs/rag-evaluation.md)分别对照嵌入和重排，记录首轮召回、排序、补检、引用、拒答与耗时。在已安装项目的环境运行 `python -m evals.rag` 只测 BM25，无外部调用。云端对照需要显式选择，可能计费。
 
