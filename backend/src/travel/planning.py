@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from time import perf_counter
 from typing import Literal, Self
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -58,6 +58,7 @@ class Step(StrictModel):
 
 
 class Plan(Snapshot):
+    durable_run_id: UUID | None = None
     policy_scope: str | None = None
     hotel_choice: HotelChoice | None = None
     status: Status
@@ -332,6 +333,12 @@ class Planner:
         if self.durable_store is None:
             return await self._run(owner, key, turn, allowed, root)
 
+        # An idempotent replay already has a durable reference in its receipt.
+        # Avoid creating an orphan execution row for a request that does no work.
+        cached, _ = await asyncio.to_thread(self.store.read, owner, key, turn)
+        if cached:
+            return await self._run(owner, key, turn, allowed, root)
+
         durable = DurableRun(owner=owner)
         try:
             await asyncio.to_thread(self.durable_store.create, durable)
@@ -345,7 +352,9 @@ class Planner:
             raise StorageUnavailable() from exc
 
         try:
-            result = await self._run(owner, key, turn, allowed, root)
+            result = await self._run(
+                owner, key, turn, allowed, root, durable_run_id=durable.run_id
+            )
             checkpoint = Checkpoint.from_reference(
                 "plan",
                 1,
@@ -388,7 +397,14 @@ class Planner:
             raise
 
     async def _run(
-        self, owner: str, key: str, turn: PlanTurn, allowed: frozenset[str], root
+        self,
+        owner: str,
+        key: str,
+        turn: PlanTurn,
+        allowed: frozenset[str],
+        root,
+        *,
+        durable_run_id=None,
     ) -> Plan:
         async with self.locks[hash((owner, key)) % len(self.locks)]:
             cached, old = await asyncio.to_thread(self.store.read, owner, key, turn)
@@ -576,6 +592,7 @@ class Planner:
                     missing.append("preferred_hotel")
                     status = "WAITING_INPUT"
             plan = Plan(
+                durable_run_id=durable_run_id,
                 hotel_choice=choice,
                 policy_scope=binding,
                 run_id=turn.run_id or uuid4(),
