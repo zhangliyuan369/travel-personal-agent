@@ -16,6 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .accounts import Directory
 from .amap_weather import AmapWeather
 from .durable_store import DurableStore
+from .execution_api import execution_router
 from .external import External
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .maps import Amap, MapTransport
@@ -155,6 +156,7 @@ def create_app(
 
     app.include_router(preference_router(profiles, authenticate, permissions))
     app.include_router(plan_router(planner, authenticate, permissions))
+    app.include_router(execution_router(durable, authenticate))
 
     @app.get("/healthz")
     def health():
