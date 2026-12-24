@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .accounts import Directory
 from .amap_weather import AmapWeather
+from .durable_store import DurableStore
 from .external import External
 from .extraction import AgentScopeExtractor, Extractor, UnsupportedInput
 from .maps import Amap, MapTransport
@@ -46,6 +47,7 @@ def create_app(
     grants: dict[str, frozenset[str]] | None = None,
     external: External | None = None,
     weather_transport: httpx.AsyncBaseTransport | None = None,
+    durable_dsn: str | None = None,
 ) -> FastAPI:
     if isinstance(identities, Directory):
         grants = identities.grants
@@ -91,7 +93,24 @@ def create_app(
 
     plan_store = Journal(path, "plan_turns", Plan, dsn=journal_dsn)
     profiles = preferences or Preferences(path, journal_dsn)
-    planner = Planner(plan_store, registry, extractor, preferences=profiles, policies=policies)
+    durable_mode = os.getenv("TRAVEL_DURABLE_EXECUTION", "off").lower()
+    if durable_mode not in {"off", "active"}:
+        raise ValueError("Invalid TRAVEL_DURABLE_EXECUTION")
+    durable = None
+    if durable_mode == "active":
+        durable_dsn = durable_dsn or journal_dsn
+        if not durable_dsn:
+            raise ValueError("TRAVEL_DURABLE_EXECUTION=active requires PostgreSQL DSN")
+        durable = DurableStore(durable_dsn)
+    planner = Planner(
+        plan_store,
+        registry,
+        extractor,
+        preferences=profiles,
+        policies=policies,
+        durable_store=durable,
+        worker_id=os.getenv("TRAVEL_WORKER_ID", f"planner-{os.getpid()}"),
+    )
 
     def permissions(owner: str) -> frozenset[str]:
         allowed = DEFAULT_ACCESS if grants is None else frozenset(grants.get(owner, ()))
@@ -103,6 +122,8 @@ def create_app(
             await asyncio.to_thread(store.initialize)
             await asyncio.to_thread(plan_store.initialize)
             await asyncio.to_thread(profiles.initialize)
+            if durable:
+                await asyncio.to_thread(durable.initialize)
             if journal_dsn and path.is_file():
                 from .migrate import verify_source
 
@@ -230,4 +251,5 @@ def from_env() -> FastAPI:
         preferences=Preferences(
             path, os.getenv("TRAVEL_POSTGRES_DSN"), os.getenv("TRAVEL_REDIS_URL")
         ),
+        durable_dsn=dsn,
     )
