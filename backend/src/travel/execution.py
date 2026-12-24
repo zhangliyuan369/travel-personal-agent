@@ -176,6 +176,8 @@ class DurableRun(StrictModel):
             if token is None:
                 raise ExecutionConflict("running transition requires fencing token")
             self._assert_lease(actor, token, at)
+        elif self.status == "WAITING" and target == "READY" or self.status == "RECONCILE" and target in {"DONE", "REVIEW"}:
+            pass
         elif target != "CANCELLED" and self.status in _ACTIVE:
             raise ExecutionConflict("active transition requires a lease")
         self.status = target

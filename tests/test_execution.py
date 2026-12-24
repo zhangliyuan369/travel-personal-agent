@@ -59,3 +59,17 @@ def test_checkpoint_attempt_is_monotonic_and_transition_is_restricted():
         run.checkpoint("worker-a", token, checkpoint(attempt=1), at=NOW)
     with pytest.raises(ExecutionConflict, match="invalid transition"):
         run.transition("worker-a", "READY", token=token, at=NOW)
+
+
+def test_waiting_and_reconcile_have_explicit_human_resolution_paths():
+    waiting = DurableRun(owner="alice")
+    token = waiting.acquire("worker-a", at=NOW)
+    waiting.transition("worker-a", "WAITING", token=token, at=NOW)
+    waiting.transition("alice", "READY", at=NOW + timedelta(seconds=1))
+    assert waiting.status == "READY"
+
+    reconcile = DurableRun(owner="alice")
+    token = reconcile.acquire("worker-a", at=NOW)
+    reconcile.transition("worker-a", "RECONCILE", token=token, at=NOW)
+    reconcile.transition("reviewer", "REVIEW", at=NOW + timedelta(seconds=1))
+    assert reconcile.status == "REVIEW"
