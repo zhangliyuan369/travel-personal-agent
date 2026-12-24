@@ -34,6 +34,7 @@ from .skill_api import skill_router
 from .skills import DEFAULT_ACCESS, build_registry
 from .telemetry import Telemetry
 from .telemetry import from_env as tracing_from_env
+from .travel_memory import TravelMemoryStore, memory_router
 from .trip_workspace import TripWorkspaceStore, trip_router
 from .weather import OpenMeteo
 
@@ -97,6 +98,7 @@ def create_app(
     plan_store = Journal(path, "plan_turns", Plan, dsn=journal_dsn)
     profiles = preferences or Preferences(path, journal_dsn)
     workspace_store = TripWorkspaceStore(path, journal_dsn)
+    memory_store = TravelMemoryStore(path, journal_dsn)
     durable_mode = os.getenv("TRAVEL_DURABLE_EXECUTION", "off").lower()
     if durable_mode not in {"off", "active"}:
         raise ValueError("Invalid TRAVEL_DURABLE_EXECUTION")
@@ -117,6 +119,7 @@ def create_app(
         policies=policies,
         durable_store=durable,
         workspace_store=workspace_store,
+        memory_store=memory_store,
         worker_id=os.getenv("TRAVEL_WORKER_ID", f"planner-{os.getpid()}"),
     )
     def permissions(owner: str) -> frozenset[str]:
@@ -132,6 +135,7 @@ def create_app(
             await asyncio.to_thread(plan_store.initialize)
             await asyncio.to_thread(profiles.initialize)
             await asyncio.to_thread(workspace_store.initialize)
+            await asyncio.to_thread(memory_store.initialize)
             if durable:
                 await asyncio.to_thread(durable.initialize)
             if journal_dsn and path.is_file():
@@ -152,7 +156,7 @@ def create_app(
                 await tool_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
-    app = FastAPI(title="差旅助手", version="0.16.0", lifespan=lifespan)
+    app = FastAPI(title="差旅助手", version="0.17.0", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
 
     def authenticate(
@@ -168,6 +172,7 @@ def create_app(
     app.include_router(preference_router(profiles, authenticate, permissions))
     app.include_router(plan_router(planner, authenticate, permissions))
     app.include_router(trip_router(workspace_store, authenticate, permissions))
+    app.include_router(memory_router(memory_store, authenticate, permissions))
     app.include_router(execution_router(durable, authenticate, execution_manager, permissions))
 
     @app.get("/healthz")
