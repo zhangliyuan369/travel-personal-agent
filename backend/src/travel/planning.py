@@ -21,9 +21,10 @@ from .memory import HotelChoice, HotelRequest, recommend, resolve_choice, split_
 from .policy import PolicyService, topics
 from .preferences import Preferences
 from .registry import Registry, SkillFailure
-from .runs import Journal, RequestRef, Snapshot, StorageUnavailable
+from .runs import Journal, NotFound, RequestRef, Snapshot, StorageUnavailable
 from .runtime_policy import ExecutionBudget
 from .telemetry import metadata
+from .trip_workspace import TripWorkspaceStore
 from .weather import Forecast
 
 WEATHER_BUDGET_S = 15.0
@@ -33,6 +34,7 @@ Status = Literal["WAITING_INPUT", "SUCCEEDED", "PARTIAL", "FAILED"]
 
 
 class PlanTurn(RequestRef):
+    trip_id: UUID | None = None
     hotel_request: HotelRequest | None = None
     message: str | None = Field(default=None, min_length=1, max_length=5000)
     updates: Patch | None = None
@@ -59,6 +61,7 @@ class Step(StrictModel):
 
 
 class Plan(Snapshot):
+    trip_id: UUID | None = None
     durable_run_id: UUID | None = None
     policy_scope: str | None = None
     hotel_choice: HotelChoice | None = None
@@ -297,6 +300,7 @@ class Planner:
         preferences: Preferences,
         policies: PolicyService,
         durable_store: DurableStore | None = None,
+        workspace_store: TripWorkspaceStore | None = None,
         worker_id: str = "planner",
     ):
         self.store = store
@@ -307,6 +311,7 @@ class Planner:
         self.extractor = extractor
         self.clock = clock
         self.durable_store = durable_store
+        self.workspace_store = workspace_store
         self.worker_id = worker_id
         self.locks = [asyncio.Lock() for _ in range(64)]
 
@@ -429,6 +434,13 @@ class Planner:
                 return cached
             if old:
                 self._authorize_history(old, owner, allowed)
+            workspace_trip = None
+            if turn.trip_id:
+                if self.workspace_store is None:
+                    raise NotFound()
+                workspace_trip = await asyncio.to_thread(
+                    self.workspace_store.get, owner, turn.trip_id
+                )
             now = self.clock()
             regions = set()
             for task in old.tasks if old else []:
@@ -468,7 +480,9 @@ class Planner:
                     ):
                         raise UnsupportedInput()
                     trip = merge(
-                        old.trip if old else Trip(), patch, now.astimezone(SHANGHAI).date()
+                        old.trip if old else (workspace_trip.trip if workspace_trip else Trip()),
+                        patch,
+                        now.astimezone(SHANGHAI).date(),
                     )
                     if edit is not None:
                         trip.itinerary = edit.apply(trip.itinerary)
@@ -603,6 +617,7 @@ class Planner:
                     missing.append("preferred_hotel")
                     status = "WAITING_INPUT"
             plan = Plan(
+                trip_id=turn.trip_id,
                 durable_run_id=durable_run_id,
                 hotel_choice=choice,
                 policy_scope=binding,
@@ -620,6 +635,16 @@ class Planner:
             self._authorize_history(plan, owner, allowed)
             with self.tracing.span("plan.commit"):
                 receipt = await asyncio.to_thread(self.store.commit, owner, key, turn, plan)
+            if self.workspace_store and receipt.trip_id:
+                try:
+                    await asyncio.to_thread(
+                        self.workspace_store.attach_plan,
+                        owner,
+                        receipt.trip_id,
+                        receipt,
+                    )
+                except Exception as exc:  # noqa: BLE001 - journal remains source of truth
+                    metadata(root, workspace_sync_error=type(exc).__name__)
             self._authorize_history(receipt, owner, allowed)
             metadata(
                 root,
