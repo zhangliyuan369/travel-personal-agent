@@ -17,6 +17,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - Registry 统一管理 Skill 的输入模型、输出模型、权限、超时和依赖关系。
 - Journal 保存用户可见的版本化回执，并实现幂等键、乐观版本和历史回放。
 - Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint 和单调事件序列。
+- 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
 
 ### 2.2 数据边界
 
@@ -51,7 +52,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 最新 cloud check 结果为：
 
 ```text
-396 passed, 1 deselected
+398 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
