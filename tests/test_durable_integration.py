@@ -36,6 +36,7 @@ DSN = os.getenv("TRAVEL_TEST_POSTGRES_DSN")
 
 def planner_with_fake(store, outcome):
     planner = object.__new__(Planner)
+    planner.store = SimpleNamespace(read=lambda *_args: (None, None))
     planner.durable_store = store
     planner.worker_id = "worker-test"
     planner._run = outcome
@@ -51,7 +52,7 @@ def test_planner_records_checkpoint_and_done_for_successful_turn():
         model_dump_json=lambda: '{"status":"SUCCEEDED"}',
     )
 
-    async def run(*_args):
+    async def run(*_args, **_kwargs):
         return result
 
     planner = planner_with_fake(store, run)
@@ -64,7 +65,7 @@ def test_planner_records_checkpoint_and_done_for_successful_turn():
 def test_planner_marks_retry_when_execution_raises():
     store = FakeDurableStore()
 
-    async def run(*_args):
+    async def run(*_args, **_kwargs):
         raise TimeoutError("upstream")
 
     planner = planner_with_fake(store, run)
@@ -86,7 +87,7 @@ def test_planner_durable_lifecycle_with_postgres():
         model_dump_json=lambda: '{"status":"WAITING_INPUT"}',
     )
 
-    async def run(*_args):
+    async def run(*_args, **_kwargs):
         return result
 
     planner = planner_with_fake(store, run)
