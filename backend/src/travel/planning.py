@@ -24,6 +24,7 @@ from .registry import Registry, SkillFailure
 from .runs import Journal, NotFound, RequestRef, Snapshot, StorageUnavailable
 from .runtime_policy import ExecutionBudget
 from .telemetry import metadata
+from .travel_memory import TravelMemoryStore
 from .trip_workspace import TripWorkspaceStore
 from .weather import Forecast
 
@@ -62,6 +63,7 @@ class Step(StrictModel):
 
 class Plan(Snapshot):
     trip_id: UUID | None = None
+    memory_context: dict[str, str] = Field(default_factory=dict)
     durable_run_id: UUID | None = None
     policy_scope: str | None = None
     hotel_choice: HotelChoice | None = None
@@ -301,6 +303,7 @@ class Planner:
         policies: PolicyService,
         durable_store: DurableStore | None = None,
         workspace_store: TripWorkspaceStore | None = None,
+        memory_store: TravelMemoryStore | None = None,
         worker_id: str = "planner",
     ):
         self.store = store
@@ -312,6 +315,7 @@ class Planner:
         self.clock = clock
         self.durable_store = durable_store
         self.workspace_store = workspace_store
+        self.memory_store = memory_store
         self.worker_id = worker_id
         self.locks = [asyncio.Lock() for _ in range(64)]
 
@@ -441,6 +445,13 @@ class Planner:
                 workspace_trip = await asyncio.to_thread(
                     self.workspace_store.get, owner, turn.trip_id
                 )
+            memory_context = (
+                await asyncio.to_thread(
+                    self.memory_store.snapshot, owner, turn.trip_id
+                )
+                if self.memory_store
+                else {}
+            )
             now = self.clock()
             regions = set()
             for task in old.tasks if old else []:
@@ -618,6 +629,7 @@ class Planner:
                     status = "WAITING_INPUT"
             plan = Plan(
                 trip_id=turn.trip_id,
+                memory_context=memory_context,
                 durable_run_id=durable_run_id,
                 hotel_choice=choice,
                 policy_scope=binding,
