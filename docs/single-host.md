@@ -121,7 +121,18 @@ sudo docker compose -p travel-agent --env-file .env.cloud -f compose.yaml run --
 
 4. 尚未开放写入时可恢复旧配置及配套备份。新库收到写入后，直接切回 SQLite 会看不到新记录，必须先停写并核对增量。当前没有反向同步。新建的空部署可直接启用 PostgreSQL。
 
-两实例同时提交时，模型调用在事务外进行。每个用户在同一接口的提交阶段串行检查幂等键和预期版本。相同请求返回同一回执，同键异内容或旧版本修改返回 409。这个机制保护已提交的状态，跨实例仍可能重复调用外部模型。当前没有节点级断点续跑或自动故障切换。
+两实例同时提交时，模型调用在事务外进行。每个用户在同一接口的提交阶段串行检查幂等键和预期版本。相同请求返回同一回执，同键异内容或旧版本修改返回 409。这个机制保护已提交的状态，跨实例仍可能重复调用外部模型。默认关闭 durable execution，工具节点级断点续跑和自动故障切换需要单独演练。
+
+### 可选的 durable execution
+
+完成隔离 PostgreSQL 故障演练后，可以为计划接口打开带租约和 fencing token 的 durable execution。它与现有 Journal 分工，Journal 保存用户可见回执，durable 表保存运行状态、事件和受控 checkpoint。默认关闭，开启前必须使用 PostgreSQL DSN，并先在维护窗口执行完整回归。
+
+```dotenv
+TRAVEL_DURABLE_EXECUTION=active
+TRAVEL_WORKER_ID=api-1
+```
+
+当前版本覆盖计划请求边界的恢复记录。工具节点级断点续跑和多副本自动接管仍需单独演练后再开放。
 
 ## 多用户试点
 
