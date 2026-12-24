@@ -4,7 +4,9 @@
 
 ## 当前增量
 
-本阶段先实现纯业务层协议，暂不接入现有 `/plans` 请求。状态机定义 `READY`、`RUNNING`、`RETRY`、`WAITING`、`RECONCILE`、`DONE`、`REVIEW` 和 `CANCELLED`。数据库 Worker 后续只需要把这些不变量映射到 PostgreSQL 事务。
+状态机定义 `READY`、`RUNNING`、`RETRY`、`WAITING`、`RECONCILE`、`DONE`、`REVIEW` 和 `CANCELLED`。Planner 已支持通过 `TRAVEL_DURABLE_EXECUTION=active` 启用 PostgreSQL 租约和 fencing token。默认值仍为 `off`，便于先在影子环境完成故障演练，再切换生产流量。
+
+一次 `/api/v1/plans` 请求会创建独立 durable run，领取短租约，完成现有 Planner 和 Journal 提交后写入受控 checkpoint，再记录 `DONE`、`WAITING` 或 `REVIEW`。异常会记录 `RETRY`，原始提示词和完整响应不会进入 durable 表。Journal 仍是用户可见回执的事实来源，durable 表承担恢复、接管和审计职责。
 
 核心不变量如下。
 
@@ -18,6 +20,6 @@
 
 ## 已验证
 
-5 个纯状态机测试覆盖租约过期、Worker 接管、迟到提交、取消任务、检查点乱序和非法状态迁移。2 个临时 PostgreSQL 测试覆盖 `SKIP LOCKED` 领取、reaper 接管、fencing token、检查点保存、事件读取和取消租约。当前仓储不能代替生产迁移，也没有改变线上执行路径。
+5 个纯状态机测试覆盖租约过期、Worker 接管、迟到提交、取消任务、检查点乱序和非法状态迁移。2 个临时 PostgreSQL 测试覆盖 `SKIP LOCKED` 领取、reaper 接管、fencing token、检查点保存、事件读取和取消租约。Planner 集成测试覆盖成功 checkpoint、终态写入和异常转 `RETRY`。
 
-下一步把任务图和现有 Planner 的提交边界映射到这些表，先做影子执行和恢复演练。完成故障演练后，再评估 `pi-durable` 或其他工作流框架的接入成本。
+下一步在隔离 PostgreSQL 上启用 active 模式，做断电、租约过期和重复提交演练。完成演练后再决定是否扩展到工具节点级 checkpoint，并评估 `pi-durable` 或其他工作流框架的接入成本。
