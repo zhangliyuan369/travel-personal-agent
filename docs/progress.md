@@ -6,7 +6,7 @@
 
 - 12 月 23 日，单用户[常驻服务验收](verification-2026-12-23.md)通过。任务回执仍写 SQLite。千问与 Langfuse 回读、AgentScope 单工具、高德、BGE 和 Tavily 均有探针记录。
 - 12 月 24 日，[记忆专项评测](memory-evaluation.md) 36/36 通过。新增纯业务层[可恢复执行状态机](durable-execution.md)，覆盖租约、fencing token、迟到提交和取消故障。
-- 12 月 24 日完成 PostgreSQL durable execution 首次主链路接入。`/plans` 可在显式 active 模式下记录租约、checkpoint、终态和事件，默认仍关闭。cloud check 通过 396 项，包含真实临时 PostgreSQL 的 Planner 生命周期测试。
+- 12 月 24 日完成 PostgreSQL durable execution 首次主链路接入。`/plans` 可在显式 active 模式下记录租约、checkpoint、终态和事件，并提供 owner-scoped 状态、事件和取消接口，默认仍关闭。cloud check 通过 398 项，包含真实临时 PostgreSQL 的 Planner 生命周期测试。
 - 后续候选代码去除常规部署与测试的本地模型依赖，保留 `qwen3.7-flash`。新增[40 题检索对照](rag-evaluation.md)，实跑 BM25 首轮召回 29/39，补检后 26/26 找齐证据，正确拒答 14/14。BGE 与 Qwen3 两套嵌入、重排交叉测试已通过模拟接口，云端对照已完成 BGE/BGE、Qwen3/Qwen3、BGE/Qwen3 三组。BGE/BGE 的 Dense Recall@4 为 97.44%，Rerank Recall@4 为 94.87%，MRR 为 0.9295，nDCG@4 为 0.9325，最终答案 26/26，正确拒答 14/14。Qwen3/BGE 在最后一组的 `exact_cap` 请求超时，未纳入质量结论。生产固定使用 BGE/BGE，Qwen3 仅保留为离线候选。
 
 ## V2 实际开发进度
