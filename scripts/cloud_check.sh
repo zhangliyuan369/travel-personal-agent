@@ -77,3 +77,4 @@ PY
 TRAVEL_DISPOSABLE_STACK=1 "$py" scripts/cloud_smoke.py
 "$py" -m evals.policy_cases
 "$py" -m evals.rag
+"$py" -m evals.durable_recovery
