@@ -16,7 +16,8 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - Planner 使用显式字段提取、依赖感知 DAG 和有限重试执行多意图任务。
 - Registry 统一管理 Skill 的输入模型、输出模型、权限、超时和依赖关系。
 - Journal 保存用户可见的版本化回执，并实现幂等键、乐观版本和历史回放。
-- Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint 和单调事件序列。
+- Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint、单调事件序列和跨进程 Worker 接管。
+- 异步请求的重放载荷使用 Fernet 加密持久化，Worker 心跳续租，进程崩溃后由其他实例从 `READY` 或 `RETRY` 继续执行。
 - 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
 - 异步执行入口提供后台任务提交、SSE 事件流和优雅关闭，长任务可以与 HTTP 请求生命周期分离。
 
@@ -28,7 +29,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 | 长期酒店偏好 | PostgreSQL | 跨会话偏好 |
 | 偏好缓存 | Redis | TTL 缓存与回填 |
 | Durable run、事件和 checkpoint | PostgreSQL | 恢复、接管和审计 |
-| 原始提示词和完整模型响应 | 不进入 durable 表 | 避免把敏感内容写入恢复日志 |
+| 原始提示词和完整模型响应 | 请求载荷加密后进入 durable 表，完整模型响应不进入 durable 表 | 支持恢复，同时避免明文写入恢复日志 |
 
 ### 2.3 模型与检索
 
@@ -45,6 +46,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级 Agent 服务
 - Durable worker 失去租约后不能提交迟到结果，接管 Worker 通过 fencing token 获得新执行权。
 - checkpoint 只接受递增 attempt，旧结果不能覆盖新结果。
 - `TRAVEL_DURABLE_EXECUTION` 默认关闭，生产启用需要先完成故障演练。
+- `TRAVEL_EXECUTION_KEY` 必须在所有 Worker 间保持一致，密钥轮换需要排空旧任务并重新配置。
 - 每个 Run 具备工具次数和总运行时间预算，供应商连续可重试失败会触发短时熔断。
 
 ## 4. 已完成的实测验收
@@ -84,7 +86,7 @@ READY → RUNNING → RETRY → RUNNING → DONE
 ## 5. 当前限制
 
 - Durable execution 当前覆盖计划请求边界，工具节点级 checkpoint 仍需单独设计。
-- 当前异步后台任务仍由 API 进程内管理，跨进程 Worker 队列和请求载荷恢复需要下一阶段完成。
+- 当前跨进程接管依赖 PostgreSQL 轮询和租约，尚未拆分独立消息队列，也未实现工具节点级 checkpoint。
 - 自动化恢复演练使用临时 PostgreSQL，生产启用前还需要维护窗口和真实备份恢复验证。
 - 当前评测集以合成和规则冻结样本为主，尚未形成经过人工复核的黄金数据集。
 - 当前报告没有把模型成本、P95、工具误调用率和跨版本回归统一收敛到一个长期仪表盘。
