@@ -10,7 +10,11 @@
   },
   "count": 1000,
   "files": {
-    "cases": "dev.jsonl"
+    "cases": [
+      "dev-000.jsonl",
+      "dev-001.jsonl",
+      "dev-002.jsonl"
+    ]
   },
   "generated_by": "evals.devset",
   "multi_turn_sessions": 500,
