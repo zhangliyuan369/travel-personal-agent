@@ -20,6 +20,6 @@
   "multi_turn_sessions": 500,
   "seed": 20261225,
   "session_count": 500,
-  "sha256": "dda4a70da86870418f2058c1e74d9052599f09cf99536a7766a3a9990e74f6c2",
-  "template_version": "devset-v1"
+  "sha256": "20d3100394b408cc9b11b51f35e652ab6b87400af6be30475b177b137080a379",
+  "template_version": "devset-v2"
 }
