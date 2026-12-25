@@ -116,4 +116,4 @@ READY → RUNNING → RETRY → RUNNING → DONE
 
 ## 7. 发布结论
 
-当前版本已经具备稳定单机部署、可审计任务回执、可验证的 RAG 质量和 durable recovery 原型。生产 durable 开关仍保持关闭，下一阶段应先完成真实环境的故障注入、备份恢复和成本观测，再决定是否开放 active 模式。
+当前版本已经具备稳定单机部署、可审计任务回执、可验证的 RAG 质量和 durable recovery 原型。v0.18 还提供了 1000 条、500 个双轮 session 的可复现 Dev 集和可审计 manifest，用于开发回归。生产 durable 开关仍保持关闭，下一阶段应先完成真实环境的故障注入、备份恢复和成本观测，再决定是否开放 active 模式。人工复核的 Golden、Validation 和 Hidden 集仍需按标注协议单独冻结。
