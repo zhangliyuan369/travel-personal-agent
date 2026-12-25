@@ -13,6 +13,7 @@ import os
 import time
 from collections import defaultdict
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import httpx
@@ -84,11 +85,22 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
 
 
 class DevRunner:
-    def __init__(self, client: httpx.Client, token: str, *, durable: bool = False):
+    def __init__(
+        self,
+        client: httpx.Client,
+        token: str,
+        *,
+        durable: bool = False,
+        run_namespace: str | None = None,
+    ):
         self.client = client
         self.headers = {"Authorization": f"Bearer {token}"}
         self.durable = durable
+        self.run_namespace = run_namespace or f"run-{token_hex(6)}"
         self.session_state: dict[str, dict[str, Any]] = defaultdict(dict)
+
+    def _api_session_id(self, case: dict[str, Any]) -> str:
+        return f"{case['session_id']}--{self.run_namespace}"[:128]
 
     def preflight(self) -> None:
         health = self.client.get("/healthz")
@@ -108,6 +120,7 @@ class DevRunner:
         if state.get("trip_id"):
             return
         workspace = dict(case["input"]["workspace"])
+        workspace["session_id"] = self._api_session_id(case)
         created = self.client.post("/api/v1/trips", json=workspace, headers=self.headers)
         if created.status_code != 201:
             raise RuntimeError(f"workspace setup failed with HTTP {created.status_code}")
@@ -127,7 +140,10 @@ class DevRunner:
         if route.startswith("/api/v1/skills/"):
             payload = dict(case["input"].get("arguments", {}))
         else:
-            payload = {"session_id": session_id, "message": case["input"]["message"]}
+            payload = {
+                "session_id": self._api_session_id(case),
+                "message": case["input"]["message"],
+            }
             if state.get("trip_id"):
                 payload["trip_id"] = state["trip_id"]
             if state.get("run_id") and state.get("version"):
@@ -148,16 +164,16 @@ class DevRunner:
 
     def run_case(self, case: dict[str, Any]) -> dict[str, Any]:
         self._ensure_workspace(case)
-        actual, response = self._submit(case, f"dev-{case['case_id']}")
+        actual, response = self._submit(case, f"{self.run_namespace}:dev-{case['case_id']}")
         if case["category"] == "reliability" and case["turn_index"] == 1:
             state = self.session_state[case["session_id"]]
-            prior_key = f"dev-reliability-{case['session_id']}-t0"
+            prior_key = f"{self.run_namespace}:dev-reliability-{case['session_id']}-t0"
             replay_actual, replay = self._submit(case, prior_key, override={"message": "重放原始请求"})
             stale = None
             if state.get("run_id") and isinstance(state.get("version"), int) and state["version"] > 1:
                 stale, _ = self._submit(
                     case,
-                    f"dev-stale-{case['case_id']}",
+                    f"{self.run_namespace}:dev-stale-{case['case_id']}",
                     override={"expected_version": state["version"] - 1},
                 )
             actual["reliability"] = {
@@ -179,9 +195,10 @@ def run_cases(
     token: str,
     timeout: float = 60.0,
     durable: bool = False,
+    run_namespace: str | None = None,
 ) -> list[dict[str, Any]]:
     with httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout) as client:
-        runner = DevRunner(client, token, durable=durable)
+        runner = DevRunner(client, token, durable=durable, run_namespace=run_namespace)
         runner.preflight()
         return [runner.run_case(case) for case in cases]
 
@@ -195,6 +212,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--max-cases", type=int)
     parser.add_argument("--durable", action="store_true")
+    parser.add_argument("--run-id", help="unique namespace for a repeatable evaluation run")
     parser.add_argument("--enforce-gates", action="store_true")
     args = parser.parse_args()
     if not args.token:
@@ -202,7 +220,14 @@ def main() -> None:
     cases = load_dev_cases(args.cases)
     if args.max_cases:
         cases = cases[: args.max_cases]
-    records = run_cases(cases, base_url=args.base_url, token=args.token, timeout=args.timeout, durable=args.durable)
+    records = run_cases(
+        cases,
+        base_url=args.base_url,
+        token=args.token,
+        timeout=args.timeout,
+        durable=args.durable,
+        run_namespace=args.run_id,
+    )
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "cases.jsonl").write_text(
         "\n".join(json.dumps(record, ensure_ascii=False, sort_keys=True) for record in records) + "\n",
