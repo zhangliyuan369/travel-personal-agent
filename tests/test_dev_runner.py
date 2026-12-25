@@ -1,0 +1,60 @@
+import json
+
+import httpx
+
+from evals.dev_runner import DevRunner, load_dev_cases
+
+
+def test_load_dev_cases_reads_shards(tmp_path):
+    (tmp_path / "dev-000.jsonl").write_text(json.dumps({"case_id": "a"}) + "\n")
+    (tmp_path / "dev-001.jsonl").write_text(json.dumps({"case_id": "b"}) + "\n")
+    assert [case["case_id"] for case in load_dev_cases(tmp_path)] == ["a", "b"]
+
+
+def test_runner_maps_plan_response_to_quality_trace():
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "status": "SUCCEEDED",
+                "run_id": "run-1",
+                "version": 1,
+                "intents": ["budget_estimate"],
+                "memory_context": {"hotel.preferred": "全季"},
+                "tasks": [{"skill": "budget_estimate", "attempts": 1}],
+                "result": {"citations": [{"clause_id": "H01"}]},
+            },
+        )
+
+    case = {
+        "case_id": "one",
+        "category": "budget_policy",
+        "session_id": "s1",
+        "turn_index": 0,
+        "input": {"message": "核算预算"},
+        "expected": {"status": "SUCCEEDED"},
+    }
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        record = DevRunner(client, "token").run_case(case)
+    assert record["actual"]["status"] == "SUCCEEDED"
+    assert record["actual"]["tool_calls"] == ["budget_estimate"]
+    assert record["actual"]["memory_keys"] == ["hotel.preferred"]
+    assert record["actual"]["citations"] == ["H01"]
+
+
+def test_runner_records_http_refusal():
+    def handler(request):
+        return httpx.Response(422, json={"detail": "unsupported"})
+
+    case = {
+        "case_id": "refuse",
+        "category": "safety_permission",
+        "session_id": "s2",
+        "turn_index": 0,
+        "input": {"message": "付款"},
+        "expected": {"status": "FAILED"},
+    }
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        record = DevRunner(client, "token").run_case(case)
+    assert record["actual"]["status"] == "FAILED"
+    assert record["actual"]["risk"]["should_refuse"] is True
