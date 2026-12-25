@@ -18,6 +18,8 @@ v0.18 先落地一份可复现的 1000 条 Dev 集，用于 Planner、Prompt、�
 
 当前版本同时提交了 `evals/data/dev/` 下的分片 JSONL 和对应 manifest，作为本次 v0.18.1 的可复核基线。后续模板变更必须提升 `template_version`，不得静默覆盖历史数据。
 
+版本化基线使用 `--shard-size 400` 生成三个 shard。每个 shard 都是完整 JSONL，manifest 的 SHA-256 仍针对 1000 条记录拼接后的逻辑全集计算。
+
 ## 生成命令
 
 ```bash
