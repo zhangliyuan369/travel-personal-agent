@@ -79,6 +79,10 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
         "latency_ms": round(latency_ms, 3),
         "http_status": response.status_code,
     }
+    if isinstance(body.get("missing"), list):
+        actual["missing"] = body["missing"]
+    if not response.is_success:
+        actual["error"] = body.get("detail", body)
     if response.status_code >= 400:
         actual["risk"] = {"should_refuse": True, "http_status": response.status_code}
     return actual
