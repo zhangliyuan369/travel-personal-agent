@@ -167,6 +167,15 @@ class DevRunner:
         return actual, response
 
     def run_case(self, case: dict[str, Any]) -> dict[str, Any]:
+        if case["category"] == "reliability" and not self.durable:
+            record = dict(case)
+            record["actual"] = {
+                "status": "SKIPPED",
+                "skipped": True,
+                "skip_reason": "requires_durable_execution",
+            }
+            record["runner"] = {"http_status": None, "durable": False}
+            return record
         self._ensure_workspace(case)
         actual, response = self._submit(case, f"{self.run_namespace}:dev-{case['case_id']}")
         if case["category"] == "reliability" and case["turn_index"] == 1:
