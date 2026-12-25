@@ -156,7 +156,7 @@ def create_app(
                 await tool_client.aclose()
                 await asyncio.to_thread(tracing.shutdown)
 
-    app = FastAPI(title="差旅助手", version="0.17.0", lifespan=lifespan)
+    app = FastAPI(title="差旅助手", version="0.18.0", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
 
     def authenticate(
