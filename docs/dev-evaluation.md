@@ -33,6 +33,8 @@ python -m evals.devset \
 
 生成器只负责输入和预期结构。`evals.dev_runner` 负责先验证健康状态和评测 token，再按 session 顺序调用 `/api/v1/plans`，保留 HTTP 状态、任务轨迹、引用、记忆键、延迟和可靠性观测，最后调用统一质量评分器。鉴权失败会在第一条 case 前直接终止，避免把 401 误计为业务拒答。
 
+每次 Runner 默认生成独立的 run namespace，并将它加入 session_id 和 Idempotency-Key。重复执行同一 Dev 集不会复用历史回执。需要固定命名空间时显式传入 `--run-id`，生产回归建议每次使用新的值。
+
 ```bash
 python -m evals.dev_runner evals/data/dev \
   --base-url http://127.0.0.1:8000 \
