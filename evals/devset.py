@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-TEMPLATE_VERSION = "devset-v2"
+TEMPLATE_VERSION = "devset-v3"
 DEFAULT_SEED = 20261225
 NAMESPACE = UUID("c0a8018e-0c11-4dc2-a8f8-9b0eab0e8c2f")
 CATEGORIES = (
@@ -115,7 +115,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             category=category,
             session_index=session_index,
             turn_index=0,
-            user_text=f"{departure_text}去{city}出差{days}天，住{nights}晚，{hotel}每晚{nightly}元，其他费用{other}元，查询住宿政策并核算预算。",
+            user_text=f"{departure_text}去{city}出差{days}天，住{nights}晚，{hotel}每晚{nightly}元，其他费用{other}元，按照公司差旅政策能报销吗？请核算预算。",
             expected={
                 "status": "WAITING_INPUT",
                 "intents": ["policy_query", "budget_estimate"],
@@ -129,7 +129,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             category=category,
             session_index=session_index,
             turn_index=1,
-            user_text=f"补充总预算{budget}元，继续查询住宿政策并核算预算，请给出条款号和超标金额。",
+            user_text=f"补充总预算{budget}元，按照公司差旅政策继续核算，请给出适用条款号和超标金额。",
             expected={
                 "status": "SUCCEEDED",
                 "intents": ["policy_query", "budget_estimate"],
@@ -159,7 +159,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             category=category,
             session_index=session_index,
             turn_index=1,
-            user_text="补充晚上安排一小时自由活动，请重新安排行程并检查约束。",
+            user_text="补充第二天16:30-17:30必去西湖60分钟，会议地点是会展中心，请重新安排行程并检查约束。",
             expected={
                 "status_any": ["SUCCEEDED", "PARTIAL"],
                 "intents": ["weather_query", "itinerary_plan"],
@@ -216,6 +216,9 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
         )
     elif category == "memory_workspace":
         trip_id = str(uuid5(NAMESPACE, f"trip-{session_index}"))
+        next_nightly = nightly + 20
+        next_other = other + 100
+        next_budget = budget + 200
         workspace = {
             "title": f"{city}差旅工作区",
             "session_id": f"dev-session-{session_index:04d}",
@@ -248,7 +251,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             category=category,
             session_index=session_index,
             turn_index=1,
-            user_text=f"沿用这个工作区，改成住{nights}晚，每晚{nightly}元，其他费用{other}元，总预算{budget}元。",
+            user_text=f"沿用这个工作区，改成住{nights}晚，每晚{next_nightly}元，其他费用{next_other}元，总预算{next_budget}元。",
             expected={
                 "status": "SUCCEEDED",
                 "intents": ["budget_estimate"],
@@ -291,7 +294,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             category=category,
             session_index=session_index,
             turn_index=0,
-            user_text=f"提交{city}差旅预算{budget}元，住{nights}晚，每晚{nightly}元，其他费用{other}元。",
+            user_text=f"提交{city}差旅预算{budget}元，住{nights}晚，每晚{nightly}元，其他费用{other}元，请核算预算。",
             expected={
                 "status": "SUCCEEDED",
                 "intents": ["budget_estimate"],
