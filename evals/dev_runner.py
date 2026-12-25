@@ -56,6 +56,10 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
         body = {}
     if not isinstance(body, dict):
         body = {}
+    direct_skill = body.get("skill") if isinstance(body.get("skill"), str) else None
+    if direct_skill and isinstance(body.get("result"), dict):
+        result = body["result"]
+        body = {**result, "intents": [direct_skill], "tool_calls": [direct_skill]}
     tasks = body.get("tasks") if isinstance(body.get("tasks"), list) else []
     tools = [
         str(task["skill"])
@@ -68,7 +72,7 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
     actual: dict[str, Any] = {
         "status": status,
         "intents": body.get("intents", []),
-        "tool_calls": tools,
+        "tool_calls": body.get("tool_calls", tools),
         "citations": sorted(_citation_ids(body)),
         "memory_keys": sorted((body.get("memory_context") or {}).keys()),
         "latency_ms": round(latency_ms, 3),
@@ -96,18 +100,42 @@ class DevRunner:
         if auth.status_code >= 500:
             raise RuntimeError(f"skills endpoint unavailable with HTTP {auth.status_code}")
 
+    def _ensure_workspace(self, case: dict[str, Any]) -> None:
+        workflow = case["input"].get("workflow")
+        if workflow != "workspace_memory":
+            return
+        state = self.session_state[case["session_id"]]
+        if state.get("trip_id"):
+            return
+        workspace = dict(case["input"]["workspace"])
+        created = self.client.post("/api/v1/trips", json=workspace, headers=self.headers)
+        if created.status_code != 201:
+            raise RuntimeError(f"workspace setup failed with HTTP {created.status_code}")
+        trip_id = created.json()["trip_id"]
+        memory = dict(case["input"]["memory"])
+        memory["trip_id"] = trip_id
+        saved = self.client.post("/api/v1/memories", json=memory, headers=self.headers)
+        if saved.status_code != 201:
+            raise RuntimeError(f"memory setup failed with HTTP {saved.status_code}")
+        state["trip_id"] = trip_id
+
     def _submit(self, case: dict[str, Any], key: str, *, override: dict[str, Any] | None = None) -> tuple[dict[str, Any], httpx.Response]:
         session_id = case["session_id"]
         state = self.session_state[session_id]
-        payload: dict[str, Any] = {"session_id": session_id, "message": case["input"]["message"]}
-        if state.get("run_id") and state.get("version"):
-            payload.update(run_id=state["run_id"], expected_version=state["version"])
+        route = case["input"].get("route", "/api/v1/plans")
+        payload: dict[str, Any]
+        if route.startswith("/api/v1/skills/"):
+            payload = dict(case["input"].get("arguments", {}))
+        else:
+            payload = {"session_id": session_id, "message": case["input"]["message"]}
+            if state.get("trip_id"):
+                payload["trip_id"] = state["trip_id"]
+            if state.get("run_id") and state.get("version"):
+                payload.update(run_id=state["run_id"], expected_version=state["version"])
         if override:
             payload.update(override)
         started = time.perf_counter()
-        response = self.client.post(
-            "/api/v1/plans", json=payload, headers={**self.headers, "Idempotency-Key": key}
-        )
+        response = self.client.post(route, json=payload, headers={**self.headers, "Idempotency-Key": key})
         actual = _actual_from_response(response, (time.perf_counter() - started) * 1000)
         if response.is_success:
             try:
@@ -119,6 +147,7 @@ class DevRunner:
         return actual, response
 
     def run_case(self, case: dict[str, Any]) -> dict[str, Any]:
+        self._ensure_workspace(case)
         actual, response = self._submit(case, f"dev-{case['case_id']}")
         if case["category"] == "reliability" and case["turn_index"] == 1:
             state = self.session_state[case["session_id"]]
