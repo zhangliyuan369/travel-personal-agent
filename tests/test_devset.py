@@ -32,8 +32,8 @@ def test_default_devset_has_multi_turn_sessions_and_required_contract():
     for case in cases:
         sessions.setdefault(case["session_id"], []).append(case)
         assert case["split"] == "dev"
-        assert case["template_version"] == "devset-v1"
-        assert "status" in case["expected"]
+        assert case["template_version"] == "devset-v2"
+        assert "status" in case["expected"] or "status_any" in case["expected"]
         assert case["provenance"]["kind"] == "generated_template"
     assert len(sessions) == 500
     assert sum(len(items) >= 2 for items in sessions.values()) == 500
