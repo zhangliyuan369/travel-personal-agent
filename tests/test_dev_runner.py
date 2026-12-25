@@ -112,3 +112,28 @@ def test_runner_preflight_rejects_invalid_token():
             assert "token rejected" in str(exc)
         else:
             raise AssertionError("invalid token should fail before executing cases")
+
+
+def test_runner_namespaces_sessions_and_idempotency_keys():
+    observed = {}
+
+    def handler(request):
+        observed["key"] = request.headers["Idempotency-Key"]
+        observed["session"] = request.content.decode()
+        return httpx.Response(
+            200,
+            json={"status": "WAITING_INPUT", "run_id": "r", "version": 1, "intents": []},
+        )
+
+    case = {
+        "case_id": "same",
+        "category": "planning_clarification",
+        "session_id": "dev-session-0000",
+        "turn_index": 0,
+        "input": {"message": "查天气"},
+        "expected": {"status": "WAITING_INPUT"},
+    }
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        DevRunner(client, "token", run_namespace="run-a").run_case(case)
+    assert "run-a" in observed["key"]
+    assert "run-a" in observed["session"]
