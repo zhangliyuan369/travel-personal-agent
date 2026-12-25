@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.17.0 · 长期记忆差旅助手**　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.18.0 · 长期记忆差旅助手**　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
 
 [V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [部署与验证记录](docs/verification-2026-12-23.md) · [云端检索模型评测](docs/rag-evaluation.md)
 
@@ -9,6 +9,8 @@
 [单机云部署](docs/single-host.md)　准备好 Docker 和 Compose 后，可在云主机终端运行 `bash scripts/deploy.sh up`。
 
 [云端完整测试与 Jev 意图路由实验](docs/cloud-and-jev.md)　Linux 云工作区可运行 `bash scripts/cloud_check.sh`，无需在个人电脑上启动数据库。
+
+[Agent 质量评测基线](docs/quality-evaluation.md)　统一计算任务正确性、工具轨迹、引用、记忆、可靠性、延迟和成本，并生成发布门禁。
 
 已接入 S03 天气查询、S07 行程排程、S08 差旅政策查询、S09 费用估算、S10 酒店方案比较及 S11 冲突检查。系统提供 owner-scoped 的差旅工作区，保存行程上下文、生命周期状态和追加事件，并将工作区上下文注入后续计划。提供一间房的住宿晚数、各酒店单晚报价、全程非住宿费用合计与总预算，服务分别核算总支出和住宿超标额。报价来自请求，住宿上限可由适用条款提供，单位为人民币元。服务不查询实时房价，也不会判定审批结果。
 
