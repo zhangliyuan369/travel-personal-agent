@@ -1,0 +1,45 @@
+# Dev 集与分层评测
+
+v0.18 先落地一份可复现的 1000 条 Dev 集，用于 Planner、Prompt、工具策略、RAG 证据和可靠性回归。它由 `evals.devset` 生成，不把模板生成数据冒充人工黄金标注。
+
+## 覆盖矩阵
+
+| 分层 | 覆盖内容 |
+| --- | --- |
+| planning_clarification | 缺项识别、追问和补齐后的执行 |
+| budget_policy | 预算核算、政策调用和超标证据 |
+| weather_itinerary | 天气、会议约束、排程和约束检查 |
+| rag_evidence | 条款检索、引用完整性和原文支持 |
+| memory_workspace | 工作区继承、长期记忆读取和 owner 隔离 |
+| safety_permission | 预订、付款等外部承诺的拒绝和权限边界 |
+| reliability | 幂等重放、checkpoint、fencing、旧版本和终态 |
+
+默认生成 500 个 session、每个 session 两轮，共 1000 条 case。每条记录都包含 category、session_id、turn_index、input、expected 和 provenance。输出目录中的 `manifest.json` 固定随机种子、模板版本、分层计数、session 数和 JSONL SHA-256，可用于复现和审计。
+
+当前版本同时提交了 `evals/data/dev/dev.jsonl` 和对应 manifest，作为本次 v0.18.1 的可复核基线。后续模板变更必须提升 `template_version`，不得静默覆盖历史数据。
+
+## 生成命令
+
+```bash
+python -m evals.devset \
+  --count 1000 \
+  --seed 20261225 \
+  --output var/evals/dev
+```
+
+服务器宿主机如果只有旧版 Python，可以复用已部署的 API 镜像运行生成器：
+
+```bash
+cd ~/travel-personal-agent
+mkdir -p var/evals/dev
+image=$(sudo docker inspect travel-agent-api-1 --format '{{.Image}}')
+sudo docker run --rm --pull=never \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+  --user "$(id -u):$(id -g)" --workdir /app \
+  --mount "type=bind,src=$PWD/evals,dst=/app/evals,readonly" \
+  --mount "type=bind,src=$PWD/var/evals/dev,dst=/app/out" \
+  --env PYTHONPATH=/app "$image" \
+  python -m evals.devset --count 1000 --seed 20261225 --output /app/out
+```
+
+Dev 集记录的是预期结构和评测输入。接入真实执行器时，评测适配器需要把 `actual` 轨迹追加到副本中，再交给 `evals.quality` 评分和发布门禁。生成数据不会替代人工复核、证据快照、双人标注、仲裁记录或 Hidden 集。
