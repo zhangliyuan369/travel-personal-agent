@@ -29,6 +29,20 @@ python -m evals.devset \
   --output var/evals/dev
 ```
 
+## 真实服务评测
+
+生成器只负责输入和预期结构。`evals.dev_runner` 负责按 session 顺序调用 `/api/v1/plans`，保留 HTTP 状态、任务轨迹、引用、记忆键、延迟和可靠性观测，再调用统一质量评分器。
+
+```bash
+python -m evals.dev_runner evals/data/dev \
+  --base-url http://127.0.0.1:8000 \
+  --token "$TRAVEL_TOKEN" \
+  --output var/evals/dev-run \
+  --enforce-gates
+```
+
+第一次联调建议使用 `--max-cases 14`，确认鉴权、模型额度和外部工具预算后再运行完整 1000 条。完整运行可能调用模型和外部服务，报告中的失败会保留原始 HTTP 状态和 case_id，便于复跑。
+
 服务器宿主机如果只有旧版 Python，可以复用已部署的 API 镜像运行生成器：
 
 ```bash
