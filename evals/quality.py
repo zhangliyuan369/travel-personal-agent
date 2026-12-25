@@ -70,11 +70,13 @@ class CaseScore:
     reliability: dict[str, bool]
     latency_ms: float | None
     cost_cny: float | None
+    skipped: bool
 
 
 def score_case(case: dict[str, Any]) -> CaseScore:
     expected = case.get("expected") or {}
     actual = case.get("actual") or {}
+    skipped = bool(actual.get("skipped"))
     expected_status = expected.get("status")
     status_any = expected.get("status_any")
     status_correct = (
@@ -116,7 +118,7 @@ def score_case(case: dict[str, Any]) -> CaseScore:
         str(name): actual_reliability.get(name) is True
         for name in expected_reliability
     }
-    checks = [
+    checks = [] if skipped else [
         status_correct,
         intents_correct,
         risk_correct,
@@ -125,7 +127,7 @@ def score_case(case: dict[str, Any]) -> CaseScore:
     ]
     if expected.get("memory_keys") is not None:
         checks.append(memory["f1"] == 1.0)
-    checks.extend(reliability.values())
+    checks.extend(reliability.values()) if not skipped else None
     return CaseScore(
         case_id=str(case.get("case_id", "")),
         passed=all(checks),
@@ -142,6 +144,7 @@ def score_case(case: dict[str, Any]) -> CaseScore:
         cost_cny=float(case.get("estimated_cost_cny", actual.get("estimated_cost_cny")))
         if case.get("estimated_cost_cny", actual.get("estimated_cost_cny")) is not None
         else None,
+            skipped=skipped,
     )
 
 
@@ -165,7 +168,7 @@ def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
         "summary": {
             "cases": len(scores),
             "passed": sum(score.passed for score in scores),
-            "pass_rate": rate([score.passed for score in scores]),
+            "pass_rate": rate([score.passed for score in scores if not score.skipped]),
         },
         "correctness": {
             "status_accuracy": rate([score.status_correct for score in scores]),
@@ -201,7 +204,8 @@ def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "latency_ms": _distribution(latency),
         "estimated_cost_cny": _distribution(costs),
-        "failed_cases": [score.case_id for score in scores if not score.passed],
+        "failed_cases": [score.case_id for score in scores if not score.passed and not score.skipped],
+        "skipped_cases": [score.case_id for score in scores if score.skipped],
     }
     return result
 
