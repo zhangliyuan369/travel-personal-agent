@@ -48,3 +48,5 @@ python -m evals.quality evals/data/quality_smoke.jsonl \
 黄金集的场景比例、标注规范和最终规模需要在人工复核流程确定后冻结。样本数量不能替代覆盖矩阵、证据依据、双人复核和仲裁记录。
 
 当前 Dev 基线由 `python -m evals.devset --count 1000 --seed 20261225 --output var/evals/dev` 生成，覆盖七个能力层、500 个双轮 session，并在 `evals/data/dev/manifest.json` 保存 SHA-256。它适合开发回归和差异定位，不作为发布结论的唯一依据。
+
+真实服务执行使用 `python -m evals.dev_runner`。Runner 只追加服务观测到 `actual` 字段，不改写 `expected`，并把评分输入、汇总、门禁和 Markdown 报告保存到同一输出目录。
