@@ -86,6 +86,16 @@ class DevRunner:
         self.durable = durable
         self.session_state: dict[str, dict[str, Any]] = defaultdict(dict)
 
+    def preflight(self) -> None:
+        health = self.client.get("/healthz")
+        if health.status_code != 200:
+            raise RuntimeError(f"health check failed with HTTP {health.status_code}")
+        auth = self.client.get("/api/v1/skills", headers=self.headers)
+        if auth.status_code in {401, 403}:
+            raise RuntimeError(f"evaluation token rejected with HTTP {auth.status_code}")
+        if auth.status_code >= 500:
+            raise RuntimeError(f"skills endpoint unavailable with HTTP {auth.status_code}")
+
     def _submit(self, case: dict[str, Any], key: str, *, override: dict[str, Any] | None = None) -> tuple[dict[str, Any], httpx.Response]:
         session_id = case["session_id"]
         state = self.session_state[session_id]
@@ -143,6 +153,7 @@ def run_cases(
 ) -> list[dict[str, Any]]:
     with httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout) as client:
         runner = DevRunner(client, token, durable=durable)
+        runner.preflight()
         return [runner.run_case(case) for case in cases]
 
 
