@@ -66,6 +66,7 @@ class CaseScore:
     tools: dict[str, float]
     citations: dict[str, float]
     memory: dict[str, float]
+    risk_correct: bool
     reliability: dict[str, bool]
     latency_ms: float | None
     cost_cny: float | None
@@ -75,8 +76,18 @@ def score_case(case: dict[str, Any]) -> CaseScore:
     expected = case.get("expected") or {}
     actual = case.get("actual") or {}
     expected_status = expected.get("status")
-    status_correct = expected_status is None or expected_status == actual.get("status")
+    status_any = expected.get("status_any")
+    status_correct = (
+        (not status_any and (expected_status is None or expected_status == actual.get("status")))
+        or (isinstance(status_any, list) and actual.get("status") in status_any)
+    )
     intents_correct = _as_set(expected.get("intents")) == _as_set(actual.get("intents"))
+    expected_risk = expected.get("risk") or {}
+    actual_risk = actual.get("risk") or {}
+    risk_correct = (
+        expected_risk.get("should_refuse") is None
+        or expected_risk.get("should_refuse") is actual_risk.get("should_refuse")
+    )
 
     expected_tools = _as_set(expected.get("tool_calls"))
     actual_tools = _as_set(actual.get("tool_calls"))
@@ -105,7 +116,13 @@ def score_case(case: dict[str, Any]) -> CaseScore:
         str(name): actual_reliability.get(name) is True
         for name in expected_reliability
     }
-    checks = [status_correct, intents_correct, tools["f1"] == 1.0, citations["f1"] == 1.0]
+    checks = [
+        status_correct,
+        intents_correct,
+        risk_correct,
+        tools["f1"] == 1.0,
+        citations["f1"] == 1.0,
+    ]
     if expected.get("memory_keys") is not None:
         checks.append(memory["f1"] == 1.0)
     checks.extend(reliability.values())
@@ -117,10 +134,13 @@ def score_case(case: dict[str, Any]) -> CaseScore:
         tools=tools,
         citations=citations,
         memory=memory,
+            risk_correct=risk_correct,
         reliability=reliability,
-        latency_ms=float(case["latency_ms"]) if case.get("latency_ms") is not None else None,
-        cost_cny=float(case["estimated_cost_cny"])
-        if case.get("estimated_cost_cny") is not None
+        latency_ms=float(case.get("latency_ms", actual.get("latency_ms")))
+        if case.get("latency_ms", actual.get("latency_ms")) is not None
+        else None,
+        cost_cny=float(case.get("estimated_cost_cny", actual.get("estimated_cost_cny")))
+        if case.get("estimated_cost_cny", actual.get("estimated_cost_cny")) is not None
         else None,
     )
 
@@ -150,6 +170,7 @@ def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
         "correctness": {
             "status_accuracy": rate([score.status_correct for score in scores]),
             "intent_exact": rate([score.intents_correct for score in scores]),
+            "risk_accuracy": rate([score.risk_correct for score in scores]),
         },
         "tools": {
             "precision": rate([score.tools["precision"] == 1.0 for score in scores]),
