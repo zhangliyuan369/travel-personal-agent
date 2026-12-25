@@ -1,0 +1,93 @@
+import json
+
+from evals.quality import check_gates, evaluate, load_jsonl, markdown_report, score_case
+
+
+def test_quality_scores_structured_agent_case():
+    score = score_case(
+        {
+            "case_id": "ok",
+            "expected": {
+                "status": "SUCCEEDED",
+                "intents": ["budget_estimate"],
+                "tool_calls": ["budget_estimate"],
+                "citations": ["H01"],
+                "memory_keys": ["hotel.preferred"],
+                "reliability": {"idempotent": True},
+            },
+            "actual": {
+                "status": "SUCCEEDED",
+                "intents": ["budget_estimate"],
+                "tool_calls": ["budget_estimate"],
+                "citations": ["H01"],
+                "memory_context": {"hotel.preferred": "全季"},
+                "reliability": {"idempotent": True},
+            },
+            "latency_ms": 120,
+            "estimated_cost_cny": 0.02,
+        }
+    )
+    assert score.passed
+    assert score.tools["f1"] == 1.0
+
+
+def test_quality_aggregates_failures_latency_cost_and_reliability():
+    result = evaluate(
+        [
+            {
+                "case_id": "ok",
+                "expected": {"status": "SUCCEEDED", "intents": []},
+                "actual": {"status": "SUCCEEDED", "intents": []},
+                "latency_ms": 10,
+                "estimated_cost_cny": 0.1,
+            },
+            {
+                "case_id": "bad",
+                "expected": {
+                    "status": "WAITING_INPUT",
+                    "intents": ["weather_query"],
+                    "reliability": {"replay": True},
+                },
+                "actual": {
+                    "status": "FAILED",
+                    "intents": [],
+                    "reliability": {"replay": False},
+                },
+                "latency_ms": 30,
+                "estimated_cost_cny": 0.3,
+            },
+        ]
+    )
+    assert result["summary"] == {"cases": 2, "passed": 1, "pass_rate": 0.5}
+    assert result["latency_ms"]["p95"] == 30.0
+    assert result["estimated_cost_cny"]["mean"] == 0.2
+    assert result["failed_cases"] == ["bad"]
+    assert result["reliability"]["replay"] == {"passed": 0, "total": 1}
+
+
+def test_quality_jsonl_and_markdown_report(tmp_path):
+    path = tmp_path / "cases.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "case_id": "one",
+                "expected": {"status": "SUCCEEDED", "intents": []},
+                "actual": {"status": "SUCCEEDED", "intents": []},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    result = evaluate(load_jsonl(path))
+    report = markdown_report(result)
+    assert "Agent Quality Report" in report
+    assert "Pass rate: 100.00%" in report
+
+
+def test_quality_gates_report_each_release_threshold():
+    result = evaluate(
+        [{"case_id": "one", "expected": {"status": "SUCCEEDED", "intents": []}, "actual": {"status": "SUCCEEDED", "intents": []}}]
+    )
+    gates = check_gates(result, {"summary.pass_rate": 1.0, "tools.f1": 1.0})
+    assert gates["passed"]
+    assert gates["checks"]["summary.pass_rate"]["minimum"] == 1.0
