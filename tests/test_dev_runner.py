@@ -58,3 +58,19 @@ def test_runner_records_http_refusal():
         record = DevRunner(client, "token").run_case(case)
     assert record["actual"]["status"] == "FAILED"
     assert record["actual"]["risk"]["should_refuse"] is True
+
+
+def test_runner_preflight_rejects_invalid_token():
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(401, json={"detail": "invalid"})
+
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        runner = DevRunner(client, "bad-token")
+        try:
+            runner.preflight()
+        except RuntimeError as exc:
+            assert "token rejected" in str(exc)
+        else:
+            raise AssertionError("invalid token should fail before executing cases")
