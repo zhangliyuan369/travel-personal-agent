@@ -64,7 +64,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 最新 cloud check 结果为：
 
 ```text
-412 passed, 1 deselected
+415 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
@@ -98,7 +98,7 @@ READY → RUNNING → RETRY → RUNNING → DONE
 - 自动化恢复演练使用临时 PostgreSQL，生产启用前还需要维护窗口和真实备份恢复验证。
 - 当前评测集以合成和规则冻结样本为主，尚未形成经过人工复核的黄金数据集。
 - 在线长期仪表盘和跨版本趋势存储仍需在质量评分器稳定后接入，当前已能生成单次 JSON 和 Markdown 报告。
-- v0.18 已加入统一质量评分器和门禁基础设施，黄金数据集的最终规模、标注规范和人工仲裁流程将在单独讨论后冻结。
+- v0.18.1 已加入统一质量评分器、门禁基础设施和可复现 Dev 集，黄金数据集的最终规模、标注规范和人工仲裁流程将在单独讨论后冻结。
 
 ## 6. 后续评测计划
 
@@ -116,4 +116,4 @@ READY → RUNNING → RETRY → RUNNING → DONE
 
 ## 7. 发布结论
 
-当前版本已经具备稳定单机部署、可审计任务回执、可验证的 RAG 质量和 durable recovery 原型。v0.18 还提供了 1000 条、500 个双轮 session 的可复现 Dev 集和可审计 manifest，用于开发回归。生产 durable 开关仍保持关闭，下一阶段应先完成真实环境的故障注入、备份恢复和成本观测，再决定是否开放 active 模式。人工复核的 Golden、Validation 和 Hidden 集仍需按标注协议单独冻结。
+当前版本已经具备稳定单机部署、可审计任务回执、可验证的 RAG 质量和 durable recovery 原型。v0.18.1 提供了 1000 条、500 个双轮 session 的可复现 Dev 集和可审计 manifest，用于开发回归。生产 durable 开关仍保持关闭，下一阶段应先完成真实环境的故障注入、备份恢复和成本观测，再决定是否开放 active 模式。人工复核的 Golden、Validation 和 Hidden 集仍需按标注协议单独冻结。
