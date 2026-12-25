@@ -1,6 +1,6 @@
 # Travel Personal Agent 项目报告
 
-> 当前版本：0.17.x · 生产模型：`qwen3.7-flash` · RAG：`BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`
+> 当前版本：0.18.x · 生产模型：`qwen3.7-flash` · RAG：`BAAI/bge-m3` + `BAAI/bge-reranker-v2-m3`
 
 ## 1. 项目定位
 
@@ -19,6 +19,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 - Trip Workspace 保存一次差旅的上下文、生命周期状态和追加事件，`trip_id` 会绑定后续计划并继承城市、日期、预算与排程信息。
 - 工作区状态使用受控状态迁移和 `expected_version` 乐观锁，事件按序号追加并按 owner 隔离。
 - Travel Memory Store 只接受显式同意的记忆写入，支持来源、作用域、有效期、版本和撤销事件。计划记录本轮读取的记忆快照，模型输出没有直接写权限。
+- Quality Evaluation 基线统一评分任务状态、意图、工具轨迹、证据引用、记忆快照、可靠性断言、延迟和成本，并生成 JSON、Markdown 和发布门禁。
 - Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint、单调事件序列和跨进程 Worker 接管。
 - 异步请求的重放载荷使用 Fernet 加密持久化，Worker 心跳续租，进程崩溃后由其他实例从 `READY` 或 `RETRY` 继续执行。
 - 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
@@ -63,7 +64,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 最新 cloud check 结果为：
 
 ```text
-405 passed, 1 deselected
+412 passed, 1 deselected
 ```
 
 Uvicorn 重启、鉴权、PostgreSQL、Redis、回执重放和 lexical retrieval 均通过。唯一 deselected 用例是历史本地模型推理用例，当前项目不部署本地模型。
@@ -96,7 +97,8 @@ READY → RUNNING → RETRY → RUNNING → DONE
 - 当前跨进程接管依赖 PostgreSQL 轮询和租约，尚未拆分独立消息队列，也未实现工具节点级 checkpoint。
 - 自动化恢复演练使用临时 PostgreSQL，生产启用前还需要维护窗口和真实备份恢复验证。
 - 当前评测集以合成和规则冻结样本为主，尚未形成经过人工复核的黄金数据集。
-- 当前报告没有把模型成本、P95、工具误调用率和跨版本回归统一收敛到一个长期仪表盘。
+- 在线长期仪表盘和跨版本趋势存储仍需在质量评分器稳定后接入，当前已能生成单次 JSON 和 Markdown 报告。
+- v0.18 已加入统一质量评分器和门禁基础设施，黄金数据集的最终规模、标注规范和人工仲裁流程将在单独讨论后冻结。
 
 ## 6. 后续评测计划
 
