@@ -31,7 +31,7 @@ python -m evals.devset \
 
 ## 真实服务评测
 
-生成器只负责输入和预期结构。`evals.dev_runner` 负责按 session 顺序调用 `/api/v1/plans`，保留 HTTP 状态、任务轨迹、引用、记忆键、延迟和可靠性观测，再调用统一质量评分器。
+生成器只负责输入和预期结构。`evals.dev_runner` 负责先验证健康状态和评测 token，再按 session 顺序调用 `/api/v1/plans`，保留 HTTP 状态、任务轨迹、引用、记忆键、延迟和可靠性观测，最后调用统一质量评分器。鉴权失败会在第一条 case 前直接终止，避免把 401 误计为业务拒答。
 
 ```bash
 python -m evals.dev_runner evals/data/dev \
