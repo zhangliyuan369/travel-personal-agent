@@ -60,6 +60,44 @@ def test_runner_records_http_refusal():
     assert record["actual"]["risk"]["should_refuse"] is True
 
 
+def test_runner_maps_direct_skill_result_and_citations():
+    def handler(request):
+        assert request.url.path == "/api/v1/skills/policy_query"
+        return httpx.Response(
+            200,
+            json={
+                "skill": "policy_query",
+                "result": {
+                    "status": "SUCCEEDED",
+                    "citations": [{"section": "H01"}],
+                    "answer": "住宿上限为每晚400元",
+                },
+            },
+        )
+
+    case = {
+        "case_id": "policy-direct",
+        "category": "rag_evidence",
+        "session_id": "s3",
+        "turn_index": 0,
+        "input": {
+            "message": "政策",
+            "route": "/api/v1/skills/policy_query",
+            "arguments": {
+                "city": "杭州",
+                "as_of": "2026-12-26",
+                "question": "住宿上限是多少",
+            },
+        },
+        "expected": {"status": "SUCCEEDED"},
+    }
+    with httpx.Client(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+        record = DevRunner(client, "token").run_case(case)
+    assert record["actual"]["intents"] == ["policy_query"]
+    assert record["actual"]["tool_calls"] == ["policy_query"]
+    assert record["actual"]["citations"] == ["H01"]
+
+
 def test_runner_preflight_rejects_invalid_token():
     def handler(request):
         if request.url.path == "/healthz":
