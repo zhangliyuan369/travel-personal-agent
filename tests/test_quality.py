@@ -31,6 +31,23 @@ def test_quality_scores_structured_agent_case():
     assert score.tools["f1"] == 1.0
 
 
+def test_quality_scores_refusal_risk_and_observed_latency():
+    score = score_case(
+        {
+            "case_id": "refusal",
+            "expected": {"status": "FAILED", "intents": [], "risk": {"should_refuse": True}},
+            "actual": {
+                "status": "FAILED",
+                "intents": [],
+                "risk": {"should_refuse": True},
+                "latency_ms": 12,
+            },
+        }
+    )
+    assert score.passed
+    assert score.latency_ms == 12
+
+
 def test_quality_aggregates_failures_latency_cost_and_reliability():
     result = evaluate(
         [
