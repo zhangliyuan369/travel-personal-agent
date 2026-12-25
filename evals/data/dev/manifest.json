@@ -1,0 +1,21 @@
+{
+  "category_counts": {
+    "budget_policy": 144,
+    "memory_workspace": 142,
+    "planning_clarification": 144,
+    "rag_evidence": 142,
+    "reliability": 142,
+    "safety_permission": 142,
+    "weather_itinerary": 144
+  },
+  "count": 1000,
+  "files": {
+    "cases": "dev.jsonl"
+  },
+  "generated_by": "evals.devset",
+  "multi_turn_sessions": 500,
+  "seed": 20261225,
+  "session_count": 500,
+  "sha256": "dda4a70da86870418f2058c1e74d9052599f09cf99536a7766a3a9990e74f6c2",
+  "template_version": "devset-v1"
+}
