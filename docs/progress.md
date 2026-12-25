@@ -16,6 +16,7 @@
 - 同日补充可复现 Dev 集生成器。默认输出 1000 条、500 个双轮 session，按规划追问、预算政策、天气排程、RAG 证据、记忆工作区、安全权限和可靠性七层分布，并写入种子、模板版本、分层计数和 SHA-256 manifest。该集合用于开发回归，未被当作人工 Golden 集。
 - 同日补充 Dev Runner。它按 session 顺序调用真实 `/api/v1/plans`，保留 HTTP 状态、工具轨迹、引用、记忆键、延迟和可靠性观测，并复用统一质量评分器输出 `cases.jsonl`、`summary.json`、`gates.json` 和 Markdown 报告。
 - 根据首轮 14 条 smoke 的失败轨迹完成 Dev set v2。RAG 场景改用直接 policy skill 和结构化参数，记忆场景显式创建 Trip Workspace 与 consent memory，天气允许外部预报的 PARTIAL，安全拒绝与 HTTP 422 分开记录，质量评分器新增风险准确率和实际延迟读取。
+- 同日修复 Dev Runner 的重跑隔离缺陷。每次执行自动生成 run namespace，同时隔离 session_id 和 Idempotency-Key，避免历史回执导致 409 污染后续 case。
 - 后续候选代码去除常规部署与测试的本地模型依赖，保留 `qwen3.7-flash`。新增[40 题检索对照](rag-evaluation.md)，实跑 BM25 首轮召回 29/39，补检后 26/26 找齐证据，正确拒答 14/14。BGE 与 Qwen3 两套嵌入、重排交叉测试已通过模拟接口，云端对照已完成 BGE/BGE、Qwen3/Qwen3、BGE/Qwen3 三组。BGE/BGE 的 Dense Recall@4 为 97.44%，Rerank Recall@4 为 94.87%，MRR 为 0.9295，nDCG@4 为 0.9325，最终答案 26/26，正确拒答 14/14。Qwen3/BGE 在最后一组的 `exact_cap` 请求超时，未纳入质量结论。生产固定使用 BGE/BGE，Qwen3 仅保留为离线候选。
 
 ## V2 实际开发进度
