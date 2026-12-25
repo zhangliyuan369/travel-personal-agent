@@ -48,6 +48,17 @@ def test_quality_scores_refusal_risk_and_observed_latency():
     assert score.latency_ms == 12
 
 
+def test_quality_excludes_capability_skips_from_pass_rate():
+    result = evaluate(
+        [
+            {"case_id": "ok", "expected": {"status": "SUCCEEDED", "intents": []}, "actual": {"status": "SUCCEEDED", "intents": []}},
+            {"case_id": "durable", "expected": {"status": "SUCCEEDED", "intents": []}, "actual": {"status": "SKIPPED", "skipped": True}},
+        ]
+    )
+    assert result["summary"]["pass_rate"] == 1.0
+    assert result["skipped_cases"] == ["durable"]
+
+
 def test_quality_aggregates_failures_latency_cost_and_reliability():
     result = evaluate(
         [
