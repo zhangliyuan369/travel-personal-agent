@@ -307,14 +307,36 @@ def generate_cases(count: int = 1000, seed: int = DEFAULT_SEED) -> list[dict[str
     return cases
 
 
-def write_dataset(output: str | Path, count: int = 1000, seed: int = DEFAULT_SEED) -> dict[str, Any]:
-    """Write ``dev.jsonl`` and its audit manifest under ``output``."""
+def write_dataset(
+    output: str | Path,
+    count: int = 1000,
+    seed: int = DEFAULT_SEED,
+    shard_size: int | None = None,
+) -> dict[str, Any]:
+    """Write JSONL case data and its audit manifest under ``output``.
+
+    ``shard_size`` is useful for repository or object-store uploads where a
+    single large text blob is inconvenient. The manifest still hashes the
+    complete logical JSONL payload.
+    """
     target = Path(output)
     target.mkdir(parents=True, exist_ok=True)
     cases = generate_cases(count=count, seed=seed)
     payload = "\n".join(_json_line(case) for case in cases) + "\n"
-    cases_path = target / "dev.jsonl"
-    cases_path.write_text(payload, encoding="utf-8")
+    if shard_size is not None and shard_size <= 0:
+        raise ValueError("shard_size must be positive")
+    if shard_size:
+        file_names = []
+        for shard_index, start in enumerate(range(0, len(cases), shard_size)):
+            name = f"dev-{shard_index:03d}.jsonl"
+            (target / name).write_text(
+                "\n".join(_json_line(case) for case in cases[start : start + shard_size]) + "\n",
+                encoding="utf-8",
+            )
+            file_names.append(name)
+    else:
+        (target / "dev.jsonl").write_text(payload, encoding="utf-8")
+        file_names = ["dev.jsonl"]
     category_counts = Counter(case["category"] for case in cases)
     session_ids = {case["session_id"] for case in cases}
     manifest = {
@@ -327,7 +349,7 @@ def write_dataset(output: str | Path, count: int = 1000, seed: int = DEFAULT_SEE
             1 for session_id in session_ids if sum(case["session_id"] == session_id for case in cases) >= 2
         ),
         "sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
-        "files": {"cases": cases_path.name},
+        "files": {"cases": file_names},
         "generated_by": "evals.devset",
     }
     (target / "manifest.json").write_text(
@@ -341,8 +363,11 @@ def main() -> None:
     parser.add_argument("--count", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--output", type=Path, default=Path("var/evals/dev"))
+    parser.add_argument("--shard-size", type=int, default=None)
     args = parser.parse_args()
-    manifest = write_dataset(args.output, count=args.count, seed=args.seed)
+    manifest = write_dataset(
+        args.output, count=args.count, seed=args.seed, shard_size=args.shard_size
+    )
     print(json.dumps(manifest, ensure_ascii=False, sort_keys=True))
 
 
