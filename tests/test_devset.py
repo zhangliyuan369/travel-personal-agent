@@ -20,6 +20,11 @@ def test_devset_is_deterministic_and_stratified(tmp_path):
     assert manifest["sha256"] == hashlib.sha256(payload).hexdigest()
     assert json.loads((output / "manifest.json").read_text()) == manifest
 
+    sharded = tmp_path / "sharded"
+    sharded_manifest = write_dataset(sharded, count=100, seed=7, shard_size=40)
+    assert sharded_manifest["files"]["cases"] == ["dev-000.jsonl", "dev-001.jsonl", "dev-002.jsonl"]
+    assert sum(path.read_text().count("\n") for path in sharded.glob("dev-*.jsonl")) == 100
+
 
 def test_default_devset_has_multi_turn_sessions_and_required_contract():
     cases = generate_cases(count=1000, seed=20261225)
