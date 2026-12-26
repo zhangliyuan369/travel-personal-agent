@@ -26,6 +26,17 @@ def test_implicit_city_and_hotel_suffix():
     assert _rules("比较松山和江海这两家酒店", set(), []).hotel_names == ["松山", "江海"]
 
 
+def test_rules_parse_itemized_follow_up_costs_without_model():
+    patch = _rules(
+        "2026-12-26出发，住3晚，住全季每晚400元，其他费用800元。", set(), []
+    )
+    assert patch is not None
+    assert patch.departure == "2026-12-26"
+    assert patch.budget.nights == 3
+    assert patch.budget.other_total == 800
+    assert [(hotel.name, hotel.nightly) for hotel in patch.budget.hotels] == [("全季", 400)]
+
+
 @pytest.mark.parametrize(
     "query",
     ["找低价那家，挑便宜的", "哪个方案更省", "两家房价差多少", "酒店比价", "两处的差价"],
