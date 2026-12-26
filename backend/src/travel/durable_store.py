@@ -145,6 +145,28 @@ class DurableStore:
             lease_until=row[5],
         )
 
+    def checkpoints(self, run_id: UUID) -> dict[str, Checkpoint]:
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT node_id,attempt,input_digest,result_ref,result_digest,
+                          implementation,expires_at
+                   FROM travel_execution_checkpoints WHERE run_id=%s
+                   ORDER BY node_id""",
+                (run_id,),
+            ).fetchall()
+        return {
+            row[0]: Checkpoint(
+                node_id=row[0],
+                attempt=row[1],
+                input_digest=row[2],
+                result_ref=row[3],
+                result_digest=row[4],
+                implementation=row[5],
+                expires_at=row[6],
+            )
+            for row in rows
+        }
+
     @staticmethod
     def _event(db, run_id, seq, status, actor, token, detail, now):
         db.execute(
