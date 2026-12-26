@@ -21,7 +21,10 @@ def test_runner_maps_plan_response_to_quality_trace():
                 "version": 1,
                 "intents": ["budget_estimate"],
                 "memory_context": {"hotel.preferred": "全季"},
-                "tasks": [{"skill": "budget_estimate", "attempts": 1}],
+                "tasks": [
+                    {"skill": "budget_estimate", "attempts": 1},
+                    {"skill": "weather_query", "attempts": 0, "reused": True},
+                ],
                 "result": {"citations": [{"clause_id": "H01"}]},
             },
         )
@@ -38,6 +41,7 @@ def test_runner_maps_plan_response_to_quality_trace():
         record = DevRunner(client, "token").run_case(case)
     assert record["actual"]["status"] == "SUCCEEDED"
     assert record["actual"]["tool_calls"] == ["budget_estimate"]
+    assert record["actual"]["reused_tool_calls"] == ["weather_query"]
     assert record["actual"]["memory_keys"] == ["hotel.preferred"]
     assert record["actual"]["citations"] == ["H01"]
 
