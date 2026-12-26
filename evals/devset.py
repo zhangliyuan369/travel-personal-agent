@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-TEMPLATE_VERSION = "devset-v4"
+TEMPLATE_VERSION = "devset-v5"
 DEFAULT_SEED = 20261225
 NAMESPACE = UUID("c0a8018e-0c11-4dc2-a8f8-9b0eab0e8c2f")
 CATEGORIES = (
@@ -132,7 +132,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "intents": ["policy_query", "budget_estimate"],
                 "tool_calls": ["policy_query"],
                 "missing": ["total_budget"],
-                "citations": [],
+                "citations": ["H01"],
             },
             seed=seed,
             input_extra={"updates": budget_updates},
@@ -197,7 +197,8 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             expected={
                 "status_any": ["SUCCEEDED", "PARTIAL"],
                 "intents": ["weather_query", "itinerary_plan"],
-                "tool_calls": ["weather_query", "itinerary_plan"],
+                "tool_calls": ["itinerary_plan"],
+                "reused_tool_calls": ["weather_query"],
                 "missing": [],
                 "reliability": {"constraint_check": True},
             },
@@ -227,7 +228,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "status": "SUCCEEDED",
                 "intents": ["policy_query"],
                 "tool_calls": ["policy_query"],
-                "citations": ["H01"],
+                "citations": ["H01", "A02"] if nightly > 400 else ["H01"],
                 "evidence": {"citation_required": True, "verbatim_supported": True},
             },
             seed=seed,
