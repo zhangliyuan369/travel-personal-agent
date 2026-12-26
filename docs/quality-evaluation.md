@@ -29,7 +29,7 @@ python -m evals.quality evals/data/quality_smoke.jsonl \
 | 正确性 | status accuracy、intent exact |
 | 工具决策 | precision、recall、F1 |
 | 证据 | citation precision、citation recall |
-| 记忆 | memory precision、memory recall |
+| 记忆 | 在声明 `expected.memory_keys` 的 case 上统计 memory precision、memory recall |
 | 可靠性 | 幂等、恢复、权限等布尔断言 |
 | 性能 | P50、P95、平均延迟 |
 | 成本 | 平均成本、P50、P95 |
