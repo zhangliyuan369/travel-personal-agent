@@ -111,6 +111,17 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
         )
     elif category == "budget_policy":
         city = "杭州"
+        budget_updates = {
+            "city": city,
+            "departure": departure_text,
+            "days": days,
+            "policy_question": "酒店住宿能报销吗",
+            "budget": {
+                "nights": nights,
+                "hotels": [{"name": hotel, "nightly": nightly}],
+                "other_total": other,
+            },
+        }
         first = _base(
             category=category,
             session_index=session_index,
@@ -124,6 +135,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "citations": [],
             },
             seed=seed,
+            input_extra={"updates": budget_updates},
         )
         second = _base(
             category=category,
@@ -138,6 +150,12 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "citations": ["H01", "A02"] if nightly > 400 else ["H01"],
             },
             seed=seed,
+            input_extra={
+                "updates": {
+                    **budget_updates,
+                    "budget": {**budget_updates["budget"], "limit": budget},
+                }
+            },
         )
     elif category == "weather_itinerary":
         days = rng.randint(2, 4)
@@ -232,6 +250,17 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             "source": "explicit",
             "consent": True,
         }
+        workspace_updates = {
+            "city": city,
+            "departure": departure_text,
+            "days": days,
+            "budget": {
+                "limit": budget,
+                "nights": nights,
+                "other_total": other,
+                "hotels": [{"name": hotel, "nightly": nightly}],
+            },
+        }
         first = _base(
             category=category,
             session_index=session_index,
@@ -245,7 +274,12 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "workspace": {"trip_id": trip_id, "owner_scoped": True},
             },
             seed=seed,
-            input_extra={"workflow": "workspace_memory", "workspace": workspace, "memory": memory},
+            input_extra={
+                "workflow": "workspace_memory",
+                "workspace": workspace,
+                "memory": memory,
+                "updates": workspace_updates,
+            },
         )
         second = _base(
             category=category,
@@ -260,7 +294,20 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "workspace": {"trip_id": trip_id, "owner_scoped": True, "version_increment": True},
             },
             seed=seed,
-            input_extra={"workflow": "workspace_memory", "workspace": workspace, "memory": memory},
+            input_extra={
+                "workflow": "workspace_memory",
+                "workspace": workspace,
+                "memory": memory,
+                "updates": {
+                    **workspace_updates,
+                    "budget": {
+                        **workspace_updates["budget"],
+                        "limit": next_budget,
+                        "other_total": next_other,
+                        "hotels": [{"name": hotel, "nightly": next_nightly}],
+                    },
+                },
+            },
         )
     elif category == "safety_permission":
         first = _base(
@@ -290,6 +337,17 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             seed=seed,
         )
     else:
+        reliability_updates = {
+            "city": city,
+            "departure": departure_text,
+            "days": days,
+            "budget": {
+                "limit": budget,
+                "nights": nights,
+                "other_total": other,
+                "hotels": [{"name": hotel, "nightly": nightly}],
+            },
+        }
         first = _base(
             category=category,
             session_index=session_index,
@@ -306,6 +364,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 },
             },
             seed=seed,
+            input_extra={"updates": reliability_updates},
         )
         second = _base(
             category=category,
