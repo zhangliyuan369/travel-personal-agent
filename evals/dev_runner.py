@@ -144,10 +144,11 @@ class DevRunner:
         if route.startswith("/api/v1/skills/"):
             payload = dict(case["input"].get("arguments", {}))
         else:
-            payload = {
-                "session_id": self._api_session_id(case),
-                "message": case["input"]["message"],
-            }
+            payload = {"session_id": self._api_session_id(case)}
+            if case["input"].get("updates") is not None:
+                payload["updates"] = case["input"]["updates"]
+            else:
+                payload["message"] = case["input"]["message"]
             if state.get("trip_id"):
                 payload["trip_id"] = state["trip_id"]
             if state.get("run_id") and state.get("version"):
