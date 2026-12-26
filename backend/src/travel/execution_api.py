@@ -58,8 +58,13 @@ def execution_router(
 
     @router.get("/{run_id}")
     def status(run_id: UUID, owner: Owner):
-        _, run = owned(run_id, owner)
-        return run.model_dump(mode="json")
+        durable, run = owned(run_id, owner)
+        payload = run.model_dump(mode="json")
+        payload["checkpoints"] = {
+            node_id: checkpoint.model_dump(mode="json")
+            for node_id, checkpoint in durable.checkpoints(run_id).items()
+        }
+        return payload
 
     @router.get("/{run_id}/events")
     def events(run_id: UUID, owner: Owner, after: int = 0):
