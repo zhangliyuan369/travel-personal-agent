@@ -64,6 +64,7 @@ class CaseScore:
     status_correct: bool
     intents_correct: bool
     tools: dict[str, float]
+    reuse_correct: bool
     citations: dict[str, float]
     memory: dict[str, float]
     risk_correct: bool
@@ -100,6 +101,11 @@ def score_case(case: dict[str, Any]) -> CaseScore:
             if task.get("attempts", 0)
         }
     tools = _f1(expected_tools, actual_tools)
+    reuse_correct = (
+        "reused_tool_calls" not in expected
+        or _as_set(expected.get("reused_tool_calls"))
+        == _as_set(actual.get("reused_tool_calls"))
+    )
 
     citations = _f1(
         _as_set(expected.get("citations")), _as_set(actual.get("citations"))
@@ -123,6 +129,7 @@ def score_case(case: dict[str, Any]) -> CaseScore:
         intents_correct,
         risk_correct,
         tools["f1"] == 1.0,
+        reuse_correct,
         citations["f1"] == 1.0,
     ]
     if expected.get("memory_keys") is not None:
@@ -134,6 +141,7 @@ def score_case(case: dict[str, Any]) -> CaseScore:
         status_correct=status_correct,
         intents_correct=intents_correct,
         tools=tools,
+        reuse_correct=reuse_correct,
         citations=citations,
         memory=memory,
             risk_correct=risk_correct,
@@ -184,6 +192,9 @@ def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "f1": round(mean(score.tools["f1"] for score in measured), 4)
             if measured
             else 1.0,
+        },
+        "cache": {
+            "reuse_exact": rate([score.reuse_correct for score in measured]),
         },
         "citations": {
             "precision": round(mean(score.citations["precision"] for score in measured), 4)
