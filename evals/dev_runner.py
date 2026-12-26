@@ -234,7 +234,17 @@ class DevRunner:
         self._ensure_workspace(case)
         actual, response = self._submit(case, f"{self.run_namespace}:dev-{case['case_id']}")
         if case["category"] == "reliability" and case["turn_index"] == 0 and self.durable:
+            request_key = f"{self.run_namespace}:dev-{case['case_id']}"
+            before_replay = dict(self.session_state[case["session_id"]])
+            replay_actual, replay = self._submit(
+                case, request_key, use_state=False
+            )
+            self.session_state[case["session_id"]].clear()
+            self.session_state[case["session_id"]].update(before_replay)
             actual["reliability"] = self._durable_observation(case)
+            actual["reliability"]["idempotent"] = (
+                replay.is_success and replay_actual.get("http_status") == 200
+            )
             self.session_state[case["session_id"]]["initial_case"] = case
         if case["category"] == "reliability" and case["turn_index"] == 1:
             state = self.session_state[case["session_id"]]
