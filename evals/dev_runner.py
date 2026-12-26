@@ -67,6 +67,11 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
         for task in tasks
         if isinstance(task, dict) and task.get("skill") and task.get("attempts", 0)
     ]
+    reused_tools = [
+        str(task["skill"])
+        for task in tasks
+        if isinstance(task, dict) and task.get("skill") and task.get("reused")
+    ]
     status = body.get("status")
     if not isinstance(status, str):
         status = "SUCCEEDED" if response.is_success else "FAILED"
@@ -74,6 +79,7 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
         "status": status,
         "intents": body.get("intents", []),
         "tool_calls": body.get("tool_calls", tools),
+        "reused_tool_calls": reused_tools,
         "citations": sorted(_citation_ids(body)),
         "memory_keys": sorted((body.get("memory_context") or {}).keys()),
         "latency_ms": round(latency_ms, 3),
