@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-TEMPLATE_VERSION = "devset-v6"
+TEMPLATE_VERSION = "devset-v7"
 DEFAULT_SEED = 20261225
 NAMESPACE = UUID("c0a8018e-0c11-4dc2-a8f8-9b0eab0e8c2f")
 CATEGORIES = (
@@ -132,7 +132,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "intents": ["policy_query", "budget_estimate"],
                 "tool_calls": ["policy_query"],
                 "missing": ["total_budget"],
-                "citations": ["H01"],
+                "citations": ["H01", "A02"] if nightly > 400 else ["H01"],
             },
             seed=seed,
             input_extra={"updates": budget_updates},
