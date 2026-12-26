@@ -240,9 +240,12 @@ class DevRunner:
             state = self.session_state[case["session_id"]]
             initial = state.get("initial_case", case)
             prior_key = f"{self.run_namespace}:dev-{initial['case_id']}"
+            current_state = dict(state)
             replay_actual, replay = self._submit(
                 initial, prior_key, use_state=False
             )
+            state.clear()
+            state.update(current_state)
             stale = None
             if state.get("run_id") and isinstance(state.get("version"), int) and state["version"] > 1:
                 stale, _ = self._submit(
