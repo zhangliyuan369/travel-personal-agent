@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 from secrets import token_hex
 from typing import Any
+from uuid import uuid4
 
 import httpx
 
@@ -151,7 +152,14 @@ class DevRunner:
             raise RuntimeError(f"memory setup failed with HTTP {saved.status_code}")
         state["trip_id"] = trip_id
 
-    def _submit(self, case: dict[str, Any], key: str, *, override: dict[str, Any] | None = None) -> tuple[dict[str, Any], httpx.Response]:
+    def _submit(
+        self,
+        case: dict[str, Any],
+        key: str,
+        *,
+        override: dict[str, Any] | None = None,
+        use_state: bool = True,
+    ) -> tuple[dict[str, Any], httpx.Response]:
         session_id = case["session_id"]
         state = self.session_state[session_id]
         route = case["input"].get("route", "/api/v1/plans")
@@ -164,9 +172,9 @@ class DevRunner:
                 payload["updates"] = case["input"]["updates"]
             else:
                 payload["message"] = case["input"]["message"]
-            if state.get("trip_id"):
+            if use_state and state.get("trip_id"):
                 payload["trip_id"] = state["trip_id"]
-            if state.get("run_id") and state.get("version"):
+            if use_state and state.get("run_id") and state.get("version"):
                 payload.update(run_id=state["run_id"], expected_version=state["version"])
         if override:
             payload.update(override)
@@ -180,7 +188,38 @@ class DevRunner:
                 body = {}
             if isinstance(body, dict) and body.get("run_id"):
                 state.update(run_id=body["run_id"], version=body.get("version"))
+            if isinstance(body, dict) and body.get("durable_run_id"):
+                state["durable_run_id"] = body["durable_run_id"]
         return actual, response
+
+    def _durable_observation(self, case: dict[str, Any]) -> dict[str, bool]:
+        state = self.session_state[case["session_id"]]
+        durable_run_id = state.get("durable_run_id")
+        if not durable_run_id:
+            return {}
+        status_response = self.client.get(
+            f"/api/v1/executions/{durable_run_id}", headers=self.headers
+        )
+        if status_response.status_code != 200:
+            return {
+                "checkpoint_persisted": False,
+                "fencing_token_advanced": False,
+                "owner_isolation": False,
+            }
+        status = status_response.json()
+        events_response = self.client.get(
+            f"/api/v1/executions/{durable_run_id}/events", headers=self.headers
+        )
+        events = events_response.json().get("events", []) if events_response.status_code == 200 else []
+        tokens = [event.get("fencing_token", 0) for event in events if isinstance(event, dict)]
+        foreign = self.client.get(
+            f"/api/v1/executions/{uuid4()}", headers=self.headers
+        )
+        return {
+            "checkpoint_persisted": bool((status.get("checkpoints") or {}).get("plan")),
+            "fencing_token_advanced": max(tokens or [status.get("fencing_token", 0)]) >= 1,
+            "owner_isolation": foreign.status_code == 404,
+        }
 
     def run_case(self, case: dict[str, Any]) -> dict[str, Any]:
         if case["category"] == "reliability" and not self.durable:
@@ -194,10 +233,16 @@ class DevRunner:
             return record
         self._ensure_workspace(case)
         actual, response = self._submit(case, f"{self.run_namespace}:dev-{case['case_id']}")
+        if case["category"] == "reliability" and case["turn_index"] == 0 and self.durable:
+            actual["reliability"] = self._durable_observation(case)
+            self.session_state[case["session_id"]]["initial_case"] = case
         if case["category"] == "reliability" and case["turn_index"] == 1:
             state = self.session_state[case["session_id"]]
-            prior_key = f"{self.run_namespace}:dev-reliability-{case['session_id']}-t0"
-            replay_actual, replay = self._submit(case, prior_key, override={"message": "重放原始请求"})
+            initial = state.get("initial_case", case)
+            prior_key = f"{self.run_namespace}:dev-{initial['case_id']}"
+            replay_actual, replay = self._submit(
+                initial, prior_key, use_state=False
+            )
             stale = None
             if state.get("run_id") and isinstance(state.get("version"), int) and state["version"] > 1:
                 stale, _ = self._submit(
@@ -210,6 +255,7 @@ class DevRunner:
                 "replay": replay.is_success,
                 "stale_revision": bool(stale and stale.get("http_status") == 409),
                 "terminal_done": actual.get("status") in {"SUCCEEDED", "PARTIAL", "FAILED"},
+                **self._durable_observation(case),
             }
         record = dict(case)
         record["actual"] = actual
