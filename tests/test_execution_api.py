@@ -39,6 +39,9 @@ def test_control_plane_scopes_status_events_and_cancel_to_owner():
         def events(self, run_id, after=0):
             return [event] if after < 1 else []
 
+        def checkpoints(self, run_id):
+            return {}
+
         def cancel(self, run_id, actor, owner):
             assert (run_id, actor, owner) == (run.run_id, "alice", "alice")
 
