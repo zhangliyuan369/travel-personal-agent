@@ -250,9 +250,11 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             intents.append("budget_estimate")
         else:
             # Reuse the V0.2 grammar for money, never infer nights from days.
-            hotel = re.fullmatch(r"(.{1,30}?)每晚([0-9]+(?:\.[0-9]{1,2})?)元?", clause)
+            hotel = re.fullmatch(
+                r"(?:住|住宿)?(.{1,30}?)每晚([0-9]+(?:\.[0-9]{1,2})?)元?", clause
+            )
             if hotel and not clause.startswith(("酒店", "住宿标准")):
-                clause = "酒店" + clause
+                clause = f"酒店{hotel[1]}每晚{hotel[2]}元"
             change = parse_explicit(clause)
             if change is None:
                 if "city" in missing and re.fullmatch(r"[一-龥]{2,5}", clause):
