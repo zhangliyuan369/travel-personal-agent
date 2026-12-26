@@ -130,7 +130,7 @@ def score_case(case: dict[str, Any]) -> CaseScore:
     checks.extend(reliability.values()) if not skipped else None
     return CaseScore(
         case_id=str(case.get("case_id", "")),
-        passed=all(checks),
+        passed=(not skipped and all(checks)),
         status_correct=status_correct,
         intents_correct=intents_correct,
         tools=tools,
@@ -150,16 +150,17 @@ def score_case(case: dict[str, Any]) -> CaseScore:
 
 def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
     scores = [score_case(case) for case in cases]
-    latency = [score.latency_ms for score in scores if score.latency_ms is not None]
-    costs = [score.cost_cny for score in scores if score.cost_cny is not None]
+    measured = [score for score in scores if not score.skipped]
+    latency = [score.latency_ms for score in measured if score.latency_ms is not None]
+    costs = [score.cost_cny for score in measured if score.cost_cny is not None]
     reliability = Counter(
         name
-        for score in scores
+        for score in measured
         for name, passed in score.reliability.items()
         if passed
     )
     reliability_total = Counter(
-        name for score in scores for name in score.reliability
+        name for score in measured for name in score.reliability
     )
     def rate(values: list[bool]) -> float:
         return round(sum(values) / len(values), 4) if values else 1.0
@@ -167,35 +168,37 @@ def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
     result = {
         "summary": {
             "cases": len(scores),
-            "passed": sum(score.passed for score in scores),
-            "pass_rate": rate([score.passed for score in scores if not score.skipped]),
+            "executed": len(measured),
+            "skipped": len(scores) - len(measured),
+            "passed": sum(score.passed for score in measured),
+            "pass_rate": rate([score.passed for score in measured]),
         },
         "correctness": {
-            "status_accuracy": rate([score.status_correct for score in scores]),
-            "intent_exact": rate([score.intents_correct for score in scores]),
-            "risk_accuracy": rate([score.risk_correct for score in scores]),
+            "status_accuracy": rate([score.status_correct for score in measured]),
+            "intent_exact": rate([score.intents_correct for score in measured]),
+            "risk_accuracy": rate([score.risk_correct for score in measured]),
         },
         "tools": {
-            "precision": rate([score.tools["precision"] == 1.0 for score in scores]),
-            "recall": rate([score.tools["recall"] == 1.0 for score in scores]),
-            "f1": round(mean(score.tools["f1"] for score in scores), 4)
-            if scores
+            "precision": rate([score.tools["precision"] == 1.0 for score in measured]),
+            "recall": rate([score.tools["recall"] == 1.0 for score in measured]),
+            "f1": round(mean(score.tools["f1"] for score in measured), 4)
+            if measured
             else 1.0,
         },
         "citations": {
-            "precision": round(mean(score.citations["precision"] for score in scores), 4)
-            if scores
+            "precision": round(mean(score.citations["precision"] for score in measured), 4)
+            if measured
             else 1.0,
-            "recall": round(mean(score.citations["recall"] for score in scores), 4)
-            if scores
+            "recall": round(mean(score.citations["recall"] for score in measured), 4)
+            if measured
             else 1.0,
         },
         "memory": {
-            "precision": round(mean(score.memory["precision"] for score in scores), 4)
-            if scores
+            "precision": round(mean(score.memory["precision"] for score in measured), 4)
+            if measured
             else 1.0,
-            "recall": round(mean(score.memory["recall"] for score in scores), 4)
-            if scores
+            "recall": round(mean(score.memory["recall"] for score in measured), 4)
+            if measured
             else 1.0,
         },
         "reliability": {
@@ -248,6 +251,8 @@ def markdown_report(result: dict[str, Any]) -> str:
         "# Agent Quality Report",
         "",
         f"- Cases: {summary['cases']}",
+        f"- Executed: {summary['executed']}",
+        f"- Skipped: {summary['skipped']}",
         f"- Passed: {summary['passed']}",
         f"- Pass rate: {summary['pass_rate']:.2%}",
         "",
