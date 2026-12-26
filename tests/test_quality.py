@@ -86,7 +86,13 @@ def test_quality_aggregates_failures_latency_cost_and_reliability():
             },
         ]
     )
-    assert result["summary"] == {"cases": 2, "passed": 1, "pass_rate": 0.5}
+    assert result["summary"] == {
+        "cases": 2,
+        "executed": 2,
+        "skipped": 0,
+        "passed": 1,
+        "pass_rate": 0.5,
+    }
     assert result["latency_ms"]["p95"] == 30.0
     assert result["estimated_cost_cny"]["mean"] == 0.2
     assert result["failed_cases"] == ["bad"]
