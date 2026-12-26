@@ -79,6 +79,15 @@ def _actual_from_response(response: httpx.Response, latency_ms: float) -> dict[s
         "latency_ms": round(latency_ms, 3),
         "http_status": response.status_code,
     }
+    itinerary_tasks = [
+        task
+        for task in tasks
+        if isinstance(task, dict) and task.get("skill") == "itinerary_plan"
+    ]
+    if itinerary_tasks:
+        actual["reliability"] = {
+            "constraint_check": all(task.get("status") != "FAILED" for task in itinerary_tasks)
+        }
     if isinstance(body.get("missing"), list):
         actual["missing"] = body["missing"]
     if not response.is_success:
