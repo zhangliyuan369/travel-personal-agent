@@ -59,6 +59,36 @@ def test_quality_excludes_capability_skips_from_pass_rate():
     assert result["skipped_cases"] == ["durable"]
 
 
+def test_memory_metrics_only_score_cases_with_memory_expectations():
+    result = evaluate(
+        [
+            {
+                "case_id": "ordinary",
+                "expected": {"status": "SUCCEEDED", "intents": []},
+                "actual": {
+                    "status": "SUCCEEDED",
+                    "intents": [],
+                    "memory_keys": ["hotel.preferred"],
+                },
+            },
+            {
+                "case_id": "memory",
+                "expected": {
+                    "status": "SUCCEEDED",
+                    "intents": [],
+                    "memory_keys": ["hotel.preferred"],
+                },
+                "actual": {
+                    "status": "SUCCEEDED",
+                    "intents": [],
+                    "memory_keys": ["hotel.preferred"],
+                },
+            },
+        ]
+    )
+    assert result["memory"] == {"cases": 1, "precision": 1.0, "recall": 1.0}
+
+
 def test_quality_aggregates_failures_latency_cost_and_reliability():
     result = evaluate(
         [
