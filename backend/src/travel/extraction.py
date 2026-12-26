@@ -134,7 +134,7 @@ def parse_explicit(message: str) -> Change | None:
     money = r"([0-9]{1,10}(?:\.[0-9]{1,2})?)元?"
     patterns = {
         "limit": r"总?预算(?:改成|改为|降至|调至|为)?" + money,
-        "other_total": r"(?:非住宿|其他)费用合计" + money,
+        "other_total": r"(?:非住宿|其他)费用(?:合计)?" + money,
         "nightly_cap": r"住宿标准每晚" + money,
         "nights": r"住([0-9]{1,3})晚",
     }
