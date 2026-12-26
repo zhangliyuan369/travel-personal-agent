@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-TEMPLATE_VERSION = "devset-v5"
+TEMPLATE_VERSION = "devset-v6"
 DEFAULT_SEED = 20261225
 NAMESPACE = UUID("c0a8018e-0c11-4dc2-a8f8-9b0eab0e8c2f")
 CATEGORIES = (
@@ -407,6 +407,7 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 },
             },
             seed=seed,
+            input_extra={"updates": reliability_updates},
         )
 
     for case in (first, second):
