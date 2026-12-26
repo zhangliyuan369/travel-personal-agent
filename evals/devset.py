@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-TEMPLATE_VERSION = "devset-v3"
+TEMPLATE_VERSION = "devset-v4"
 DEFAULT_SEED = 20261225
 NAMESPACE = UUID("c0a8018e-0c11-4dc2-a8f8-9b0eab0e8c2f")
 CATEGORIES = (
@@ -160,6 +160,13 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
     elif category == "weather_itinerary":
         days = rng.randint(2, 4)
         departure_text = (date(2026, 12, 26) + timedelta(days=session_index % 3)).isoformat()
+        meeting = {"name": "会议", "place": "会展中心", "day": 2, "start": "14:00", "end": "16:00"}
+        xihu = {"name": "西湖", "place": "西湖", "day": 2, "start": "16:30", "end": "17:30", "duration": 60}
+        first_itinerary = {"activities": [meeting]}
+        final_itinerary = {
+            "activities": [meeting, xihu],
+            "transfers": [{"origin": "会展中心", "destination": "西湖", "minutes": 30}],
+        }
         first = _base(
             category=category,
             session_index=session_index,
@@ -168,10 +175,19 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             expected={
                 "status_any": ["SUCCEEDED", "PARTIAL", "WAITING_INPUT"],
                 "intents": ["weather_query", "itinerary_plan"],
-                "tool_calls": ["weather_query"],
+                "tool_calls": ["weather_query", "itinerary_plan"],
                 "missing": ["meeting_location", "meeting_time", "activity_constraints"],
             },
             seed=seed,
+            input_extra={
+                "updates": {
+                    "city": city,
+                    "departure": departure_text,
+                    "days": days,
+                    "intents": ["weather_query", "itinerary_plan"],
+                    "itinerary": first_itinerary,
+                }
+            },
         )
         second = _base(
             category=category,
@@ -186,6 +202,12 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "reliability": {"constraint_check": True},
             },
             seed=seed,
+            input_extra={
+                "updates": {
+                    "intents": ["weather_query", "itinerary_plan"],
+                    "itinerary": final_itinerary,
+                }
+            },
         )
     elif category == "rag_evidence":
         city = "杭州"
