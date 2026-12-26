@@ -159,6 +159,11 @@ def score_case(case: dict[str, Any]) -> CaseScore:
 def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
     scores = [score_case(case) for case in cases]
     measured = [score for score in scores if not score.skipped]
+    memory_measured = [
+        score
+        for score, case in zip(scores, cases, strict=True)
+        if not score.skipped and "memory_keys" in (case.get("expected") or {})
+    ]
     latency = [score.latency_ms for score in measured if score.latency_ms is not None]
     costs = [score.cost_cny for score in measured if score.cost_cny is not None]
     reliability = Counter(
@@ -205,11 +210,12 @@ def evaluate(cases: list[dict[str, Any]]) -> dict[str, Any]:
             else 1.0,
         },
         "memory": {
-            "precision": round(mean(score.memory["precision"] for score in measured), 4)
-            if measured
+            "cases": len(memory_measured),
+            "precision": round(mean(score.memory["precision"] for score in memory_measured), 4)
+            if memory_measured
             else 1.0,
-            "recall": round(mean(score.memory["recall"] for score in measured), 4)
-            if measured
+            "recall": round(mean(score.memory["recall"] for score in memory_measured), 4)
+            if memory_measured
             else 1.0,
         },
         "reliability": {
