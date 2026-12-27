@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-TEMPLATE_VERSION = "devset-v7"
+TEMPLATE_VERSION = "devset-v8"
 DEFAULT_SEED = 20261225
 NAMESPACE = UUID("c0a8018e-0c11-4dc2-a8f8-9b0eab0e8c2f")
 CATEGORIES = (
@@ -122,6 +122,17 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "other_total": other,
             },
         }
+        # The sample policy expires on 2026-12-31. A trip crossing that
+        # boundary must surface the policy version conflict instead of making
+        # a compliance claim from a single citation.
+        crosses_policy_boundary = (
+            departure + timedelta(days=nights - 1) > date(2026, 12, 31)
+        )
+        expected_policy_citations = [] if crosses_policy_boundary else (
+            ["H01", "A02"] if nightly > 400 else ["H01"]
+        )
+        expected_first_missing = ["limit"] if crosses_policy_boundary else ["total_budget"]
+        expected_second_status = "PARTIAL" if crosses_policy_boundary else "SUCCEEDED"
         first = _base(
             category=category,
             session_index=session_index,
@@ -131,8 +142,8 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
                 "status": "WAITING_INPUT",
                 "intents": ["policy_query", "budget_estimate"],
                 "tool_calls": ["policy_query"],
-                "missing": ["total_budget"],
-                "citations": ["H01", "A02"] if nightly > 400 else ["H01"],
+                "missing": expected_first_missing,
+                "citations": expected_policy_citations,
             },
             seed=seed,
             input_extra={"updates": budget_updates},
@@ -143,11 +154,11 @@ def _case_pair(category: str, session_index: int, rng: random.Random, seed: int)
             turn_index=1,
             user_text=f"补充总预算{budget}元，按照公司差旅政策继续核算，请给出适用条款号和超标金额。",
             expected={
-                "status": "SUCCEEDED",
+                "status": expected_second_status,
                 "intents": ["policy_query", "budget_estimate"],
                 "tool_calls": ["policy_query", "budget_estimate"],
                 "missing": [],
-                "citations": ["H01", "A02"] if nightly > 400 else ["H01"],
+                "citations": expected_policy_citations,
             },
             seed=seed,
             input_extra={
