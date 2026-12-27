@@ -16,7 +16,7 @@ v0.18 先落地一份可复现的 1000 条 Dev 集，用于 Planner、Prompt、�
 
 默认生成 500 个 session、每个 session 两轮，共 1000 条 case。每条记录都包含 category、session_id、turn_index、input、expected 和 provenance。输出目录中的 `manifest.json` 固定随机种子、模板版本、分层计数、session 数和 JSONL SHA-256，可用于复现和审计。
 
-当前版本同时提交了 `evals/data/dev/` 下的分片 JSONL 和对应 manifest，作为本次 v0.18.1 的可复核基线。v7 模板补齐了自然语言预算补充的确定性解析，显式区分工具真实执行与缓存复用，校准政策证据的完整引用集合，并把超住宿标准时必须补充的 A02 审批条款写入预算首轮预期。后续模板变更必须提升 `template_version`，不得静默覆盖历史数据。
+当前版本同时提交了 `evals/data/dev/` 下的分片 JSONL 和对应 manifest，作为本次 v0.18.1 的可复核基线。v8 模板补齐了自然语言预算补充的确定性解析，显式区分工具真实执行与缓存复用，校准政策证据的完整引用集合，并把跨越政策有效期边界的样本标注为无证据的 `PARTIAL`，禁止评测集要求系统对失效政策做合规承诺。后续模板变更必须提升 `template_version`，不得静默覆盖历史数据。
 
 版本化基线使用 `--shard-size 400` 生成三个 shard。每个 shard 都是完整 JSONL，manifest 的 SHA-256 仍针对 1000 条记录拼接后的逻辑全集计算。
 
