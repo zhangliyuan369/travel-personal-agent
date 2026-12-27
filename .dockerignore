@@ -9,3 +9,5 @@
 **/.env*
 **/*.sqlite*
 **/*.db
+!frontend/
+!frontend/**
