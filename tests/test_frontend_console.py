@@ -6,7 +6,7 @@ ROOT = Path(__file__).parents[1]
 
 def test_console_assets_are_present_and_use_session_scoped_token_storage():
     frontend = ROOT / "frontend"
-    for name in ("index.html", "styles.css", "app.js", "nginx.conf", "Dockerfile"):
+    for name in ("index.html", "styles.css", "app.js", "nginx.conf", "nginx-main.conf", "Dockerfile"):
         assert (frontend / name).is_file()
     app = (frontend / "app.js").read_text(encoding="utf-8")
     assert "/api/v1/plans" in app
@@ -20,6 +20,7 @@ def test_compose_exposes_private_web_console_and_api_proxy():
     assert '"127.0.0.1:8080:8080"' in compose
     assert "web:" in compose
     assert "condition: service_healthy" in compose
+    assert 'cap_drop: [ALL]' in compose
     nginx = (ROOT / "frontend" / "nginx.conf").read_text(encoding="utf-8")
     assert "proxy_pass http://api:8000" in nginx
     assert "proxy_set_header Authorization" in nginx
