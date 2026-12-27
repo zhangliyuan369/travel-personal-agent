@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Travel Personal Agent 差旅工作台" />
+    <title>Travel Personal Agent Console</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="page-shell">
+      <section id="login-view" class="auth-card card">
+        <div class="brand-mark">TP</div>
+        <p class="eyebrow">TRAVEL PERSONAL AGENT</p>
+        <h1>差旅智能工作台</h1>
+        <p class="muted">使用服务令牌登录本地或私有部署实例。令牌只保存在当前浏览器会话中。</p>
+        <form id="login-form" class="stack">
+          <label for="token-input">服务令牌</label>
+          <input id="token-input" type="password" autocomplete="off" placeholder="粘贴 TRAVEL_TOKEN" required />
+          <button type="submit" class="primary">进入工作台</button>
+        </form>
+        <p id="login-error" class="error" role="alert"></p>
+        <p class="hint">面向开发和私有试点。生产环境建议接入 OIDC 或企业 SSO。</p>
+      </section>
+
+      <section id="app-view" class="app-view hidden">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">TRAVEL PERSONAL AGENT</p>
+            <h1>差旅工作台</h1>
+          </div>
+          <div class="topbar-actions">
+            <span id="connection-state" class="status-pill neutral">未连接</span>
+            <a class="ghost-button" href="/docs" target="_blank" rel="noreferrer">Swagger</a>
+            <button id="logout-button" class="ghost-button">退出</button>
+          </div>
+        </header>
+
+        <div class="workspace-grid">
+          <section class="conversation-panel card">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">CONVERSATION</p>
+                <h2>差旅助手</h2>
+              </div>
+              <button id="new-session-button" class="ghost-button">新建会话</button>
+            </div>
+            <div id="messages" class="messages" aria-live="polite">
+              <div class="empty-state">输入目的地、日期、预算和住宿需求，开始一次可追踪的差旅规划。</div>
+            </div>
+            <form id="plan-form" class="composer">
+              <textarea id="message-input" rows="3" placeholder="例如：12 月 29 日去杭州出差 3 天，预算 3000 元，帮我查天气并核算住宿。" required></textarea>
+              <div class="composer-footer">
+                <span id="session-label" class="hint"></span>
+                <button id="send-button" type="submit" class="primary">发送请求</button>
+              </div>
+            </form>
+          </section>
+
+          <aside class="inspector-column">
+            <section class="card inspector-card">
+              <div class="panel-heading compact">
+                <div>
+                  <p class="eyebrow">RUN</p>
+                  <h2>执行状态</h2>
+                </div>
+                <span id="run-status" class="status-pill neutral">等待请求</span>
+              </div>
+              <dl id="run-meta" class="meta-list">
+                <div><dt>Session</dt><dd>—</dd></div>
+                <div><dt>Run</dt><dd>—</dd></div>
+                <div><dt>Version</dt><dd>—</dd></div>
+                <div><dt>Durable</dt><dd>—</dd></div>
+              </dl>
+            </section>
+
+            <section class="card inspector-card">
+              <div class="panel-heading compact">
+                <div>
+                  <p class="eyebrow">TASKS</p>
+                  <h2>任务时间线</h2>
+                </div>
+              </div>
+              <div id="tasks" class="task-list"><div class="empty-state small">请求执行后显示任务轨迹。</div></div>
+            </section>
+
+            <section class="card inspector-card">
+              <div class="panel-heading compact">
+                <div>
+                  <p class="eyebrow">EVIDENCE</p>
+                  <h2>政策证据</h2>
+                </div>
+              </div>
+              <div id="evidence" class="evidence-list"><div class="empty-state small">请求政策或预算后显示引用。</div></div>
+            </section>
+
+            <section class="card inspector-card">
+              <div class="panel-heading compact">
+                <div>
+                  <p class="eyebrow">DURABLE</p>
+                  <h2>恢复控制面</h2>
+                </div>
+              </div>
+              <div id="events" class="event-list"><div class="empty-state small">启用 durable execution 后显示事件。</div></div>
+            </section>
+          </aside>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
