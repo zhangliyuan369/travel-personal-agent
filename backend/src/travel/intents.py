@@ -157,10 +157,33 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             raise UnsupportedInput()
         target[key] = value
 
-    for part in re.split(
+    raw_parts = re.split(
         r"[,，。;；、？?]|(?:并且|并)(?=(?:帮我|请)?(?:查|查询|核算|估算|计算|安排|比较|看看))",
         message,
-    ):
+    )
+    # Conversational follow-ups often omit labels and send a hotel name and
+    # price as adjacent comma-separated fragments, for example
+    # ``住宿两晚上，1000，四季酒店，300元``.  Only join this pair when the
+    # planner explicitly asks for hotel quotes.  This keeps bare numbers from
+    # being guessed as hotel prices in unrelated requests.
+    parts = []
+    hotel_slot = "hotels" in missing or any(key.startswith("hotels.") for key in missing)
+    index = 0
+    while index < len(raw_parts):
+        clause = raw_parts[index].strip()
+        next_clause = raw_parts[index + 1].strip() if index + 1 < len(raw_parts) else ""
+        hotel_name = re.fullmatch(
+            r"[一-龥A-Za-z0-9·]{2,30}(?:酒店|宾馆)", clause
+        )
+        price = re.fullmatch(r"([0-9]{1,10}(?:\.[0-9]{1,2})?)元?", next_clause)
+        if hotel_slot and hotel_name and price:
+            parts.append(f"酒店{clause}每晚{price[1]}元")
+            index += 2
+            continue
+        parts.append(clause)
+        index += 1
+
+    for part in parts:
         clause = part.strip()
         if not clause or clause == "其他不变":
             continue
@@ -215,8 +238,20 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             put(fields, "region" if clause.startswith(("省份", "地区")) else "city", match[1])
         elif match := re.fullmatch(rf"(?:出差|行程)?({COUNT})天", clause):
             put(fields, "days", _number(match[1]))
-        elif match := re.fullmatch(rf"(?:住|住宿)({COUNT})晚", clause):
+        elif match := re.fullmatch(rf"(?:住|住宿)({COUNT})(?:晚|晚上|夜)", clause):
             put(costs, "nights", _number(match[1]))
+        elif match := re.fullmatch(r"([0-9]{1,10}(?:\.[0-9]{1,2})?)元?", clause):
+            # A standalone amount is accepted only when the current plan has
+            # exactly one compatible missing monetary slot.  In the common
+            # follow-up above, 1000 therefore fills other_total, while a lone
+            # amount after a budget clarification fills limit.
+            candidates = [
+                key for key in ("limit", "other_total") if key in missing and key not in costs
+            ]
+            if len(candidates) == 1:
+                put(costs, candidates[0], match[1])
+            else:
+                return None
         elif re.fullmatch(
             r"(?:请|帮我|帮忙|顺便|再)?(?:查询|看看|查一下|查查|查|给我(?:一份)?)?"
             r"(?:当地|那边|最近|目的地|出差地|出差城市|目的城市)?(?:的)?"
@@ -485,10 +520,10 @@ class Rejected(UnsupportedInput):
 def _restore_duration(patch: Patch, message: str) -> None:
     """Recover explicit trip lengths only. Never derive one unit from the other."""
     counts = re.findall(
-        rf"(?<![\d.+一二三四五六七八九十两百千周期第-])({COUNT})\s*([天晚])", message
+        rf"(?<![\d.+一二三四五六七八九十两百千周期第-])({COUNT})\s*([天晚](?:上)?)", message
     )
     days = {_number(n) for n, unit in counts if unit == "天"}
-    nights = {_number(n) for n, unit in counts if unit == "晚"}
+    nights = {_number(n) for n, unit in counts if unit.startswith("晚")}
     if patch.days and patch.days not in days:
         raise Rejected("ungrounded", "days")
     if days and patch.days is None:
@@ -500,7 +535,7 @@ def _restore_duration(patch: Patch, message: str) -> None:
         if length > 365:
             raise Rejected("ungrounded", "days")
         patch.days = length
-    if len(nights) == 1 and re.search(rf"(?:住|住宿|入住)\s*({COUNT})\s*晚", message):
+    if len(nights) == 1 and re.search(rf"(?:住|住宿|入住)\s*({COUNT})\s*(?:晚|晚上)", message):
         budget = patch.budget or Budget()
         if budget.nights is None:
             patch.budget = Budget.model_validate(
