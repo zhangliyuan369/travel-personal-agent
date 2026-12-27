@@ -71,3 +71,14 @@ def test_extra_task_diagnostic_only_names_the_rejected_intent(label):
         _validate_output({"intents": [B, label]}, "核算总费用，云海每晚380元", ())
     assert error.value.reason == "ungrounded"
     assert error.value.field == f"intents.{label}"
+
+
+def test_rules_accept_common_chinese_month_day_and_combined_weather_budget_request():
+    message = "12月29日去杭州出差3天，预算3000元，帮我查天气并核算住宿费用。"
+    patch = _rules(message, set(), [])
+    assert patch is not None
+    assert patch.departure == "12月29日"
+    assert patch.city == "杭州"
+    assert patch.days == 3
+    assert patch.budget.limit == 3000
+    assert patch.intents == [W, B]
