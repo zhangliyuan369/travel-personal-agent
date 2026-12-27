@@ -122,7 +122,7 @@ def check_budget_source(change: Budget, message: str) -> None:
         if change.nights == 2:
             variants.append("两")
         if not re.search(
-            rf"(?<![\d.+一二三四五六七八九十两百千-])(?:{'|'.join(variants)})\s*晚", message
+            rf"(?<![\d.+一二三四五六七八九十两百千-])(?:{'|'.join(variants)})\s*(?:晚|晚上)", message
         ):
             raise UnsupportedNights()
 
