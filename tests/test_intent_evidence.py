@@ -82,3 +82,17 @@ def test_rules_accept_common_chinese_month_day_and_combined_weather_budget_reque
     assert patch.days == 3
     assert patch.budget.limit == 3000
     assert patch.intents == [W, B]
+
+
+def test_rules_parse_natural_follow_up_with_bare_amount_and_adjacent_hotel_quote():
+    patch = _rules(
+        "住宿两晚上，1000，四季酒店，300元",
+        set(),
+        ["nights", "other_total", "hotels"],
+    )
+    assert patch is not None and patch.budget is not None
+    assert patch.budget.nights == 2
+    assert patch.budget.other_total == 1000
+    assert [(hotel.name, hotel.nightly) for hotel in patch.budget.hotels] == [
+        ("四季酒店", 300)
+    ]
