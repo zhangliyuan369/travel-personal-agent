@@ -24,7 +24,7 @@ from .weather import WeatherQuery
 Intent = Literal[
     "weather_query", "budget_estimate", "trip_compare", "itinerary_plan", "policy_query"
 ]
-DATE = r"(?:今天|明天|后天|下周[一二三四五六日天]?|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+DATE = r"(?:今天|明天|后天|下周[一二三四五六日天]?|[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|[0-9]{1,2}月[0-9]{1,2}日)"
 CITY = r"[一-龥]{2,12}"
 COUNT = r"(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十])"
 CHINESE = dict(zip("一二三四五六七八九十", range(1, 11), strict=True), 两=2)
@@ -67,6 +67,14 @@ def resolve_date(text: str, today: date) -> date:
         return today + timedelta(days=7 - today.weekday() + index)
     if text in ("今天", "明天", "后天"):
         return today + timedelta(days=("今天", "明天", "后天").index(text))
+    chinese = re.fullmatch(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日", text)
+    if chinese:
+        explicit_year, month, day = chinese.groups()
+        year = int(explicit_year) if explicit_year else today.year
+        candidate = date(year, int(month), int(day))
+        if explicit_year is None and candidate < today:
+            candidate = date(year + 1, int(month), int(day))
+        return candidate
     return date.fromisoformat(text)
 
 
@@ -149,7 +157,10 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
             raise UnsupportedInput()
         target[key] = value
 
-    for part in re.split(r"[,，。;；、？?]", message):
+    for part in re.split(
+        r"[,，。;；、？?]|(?:并且|并)(?=(?:帮我|请)?(?:查|查询|核算|估算|计算|安排|比较|看看))",
+        message,
+    ):
         clause = part.strip()
         if not clause or clause == "其他不变":
             continue
@@ -244,7 +255,8 @@ def _rules(message: str, regions: set[str], missing: list[str]) -> Patch | None:
         ):
             intents.append("trip_compare")
         elif re.fullmatch(
-            r"(?:再|也|帮我)?(?:看看|计算|算一下|算算|检查)?(?:预算够不够|预算是否足够|是否超预算|总费用|预算|费用估算)",
+            r"(?:再|也|帮我)?(?:核算|看看|计算|算一下|算算|检查)?"
+            r"(?:预算够不够|预算是否足够|是否超预算|总费用|预算|费用估算|住宿费用|住宿费)",
             clause,
         ):
             intents.append("budget_estimate")
