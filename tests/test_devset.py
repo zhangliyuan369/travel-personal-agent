@@ -32,7 +32,7 @@ def test_default_devset_has_multi_turn_sessions_and_required_contract():
     for case in cases:
         sessions.setdefault(case["session_id"], []).append(case)
         assert case["split"] == "dev"
-        assert case["template_version"] == "devset-v7"
+        assert case["template_version"] == "devset-v8"
         assert "status" in case["expected"] or "status_any" in case["expected"]
         assert case["provenance"]["kind"] == "generated_template"
     assert len(sessions) == 500
@@ -47,3 +47,22 @@ def test_category_specific_expectations_are_structured():
     assert by_category["memory_workspace"]["expected"]["memory_keys"]
     assert by_category["safety_permission"]["expected"]["risk"]["should_refuse"] is True
     assert by_category["reliability"]["expected"]["reliability"]["idempotent"] is True
+
+
+def test_budget_policy_crossing_expiry_is_expected_partial_without_evidence():
+    cases = generate_cases(count=1000, seed=20261225)
+    selected = {
+        case["case_id"]: case
+        for case in cases
+        if case["case_id"] in {
+            "dev-budget_policy-0099-t0",
+            "dev-budget_policy-0099-t1",
+            "dev-budget_policy-0127-t0",
+            "dev-budget_policy-0127-t1",
+        }
+    }
+    assert selected["dev-budget_policy-0099-t0"]["expected"]["citations"] == []
+    assert selected["dev-budget_policy-0099-t0"]["expected"]["missing"] == ["limit"]
+    assert selected["dev-budget_policy-0099-t1"]["expected"]["status"] == "PARTIAL"
+    assert selected["dev-budget_policy-0127-t0"]["expected"]["citations"] == []
+    assert selected["dev-budget_policy-0127-t1"]["expected"]["status"] == "PARTIAL"
