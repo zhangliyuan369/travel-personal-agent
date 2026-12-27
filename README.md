@@ -1,6 +1,6 @@
 # travel-personal-agent
 
-**V2 · 0.18.1 · 长期记忆差旅助手**　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
+**V2 · 0.18.1 · 长期记忆差旅助手**　[Agent Console 前端工作台](docs/frontend-console.md)　[开发进度](docs/progress.md) · [项目报告](docs/project-report.md) · [最初的系统设计](docs/04-architecture.md)
 
 [V3 架构基线与演进计划](docs/architecture-v3.md) · [原项目迁移矩阵](docs/capability-migration-matrix.md) · [单机发布验收](docs/release-validation.md) · [部署与验证记录](docs/verification-2026-12-23.md) · [云端检索模型评测](docs/rag-evaluation.md)
 
@@ -498,4 +498,4 @@ python -m ruff format --check backend tests evals examples
 | [03 运行框架](docs/03-runtime.md) | 哪一层处理工具调用与中断恢复？ | AgentScope、pi-durable 与业务层分工 |
 | [04 总体架构](docs/04-architecture.md) | 如何并行查询，修改需求后重算什么？ | 部署边界、任务依赖图、关键路径 |
 | [05 工程组织](docs/05-engineering.md) | 如何切换真实工具与模拟环境？ | 目录规划、依赖关系、评测隔离 |
-| [06 请求生命周期](docs/06-request-lifecycle.md) | 接单后进程崩溃或响应丢失怎么办？ | API 草案、Run 状态机、可靠投递与验收用例 |
+| [06 请求生命周期](docs/06-request-lifecycle.md) | 接单后进程崩溃或响应丢失怎么办？ | API 草案、Run 状态机、可靠投递与验收用例 |\n\n前端工作台默认由 Compose 的 `web` 服务提供，监听 `127.0.0.1:8080`，通过 Nginx 反向代理访问 API。
