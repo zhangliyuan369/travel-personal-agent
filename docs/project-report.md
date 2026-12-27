@@ -20,6 +20,7 @@ Travel Personal Agent 是一个面向真实差旅场景的企业级个人助手 
 - 工作区状态使用受控状态迁移和 `expected_version` 乐观锁，事件按序号追加并按 owner 隔离。
 - Travel Memory Store 只接受显式同意的记忆写入，支持来源、作用域、有效期、版本和撤销事件。计划记录本轮读取的记忆快照，模型输出没有直接写权限。
 - Quality Evaluation 基线统一评分任务状态、意图、工具轨迹、证据引用、记忆快照、可靠性断言、延迟和成本，并生成 JSON、Markdown 和发布门禁。
+- Agent Console v1 作为独立 Web 交互层，通过 Nginx 同源代理访问 API，提供 token 登录、差旅对话、任务时间线、政策证据、记忆上下文和 durable 事件展示。前端不保存密码，不直接写记忆，也不执行预订或支付。
 - Durable execution 在显式开启时为每个计划请求创建独立运行记录，使用 PostgreSQL 租约、fencing token、checkpoint、单调事件序列和跨进程 Worker 接管。
 - 异步请求的重放载荷使用 Fernet 加密持久化，Worker 心跳续租，进程崩溃后由其他实例从 `READY` 或 `RETRY` 继续执行。
 - 执行控制面提供状态查询、事件断点读取和 owner-scoped 取消接口，幂等重放不会创建孤儿 durable run。
